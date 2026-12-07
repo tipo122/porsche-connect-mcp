@@ -1,0 +1,412 @@
+"""Porsche Connect MCP server.
+
+Tools:
+  - list_vehicles        (read)  list vehicles on the account
+  - vehicle_status       (read)  battery / location / range / key capabilities
+  - calculate_route      (read)  ROUTE_CALCULATE: plan route + EV charging stops
+  - search_charging      (read)  Porsche charging-POI search (perimeter / path)
+  - resolve_destination  (read)  external geocoder -> coords + address tokens
+  - send_route_to_car    (WRITE) ROUTE_CALCULATE -> GUIDANCE_START; dry-run by
+                                  default, requires confirm=true to actually send.
+
+Safety:
+  - Writes to the real car (GUIDANCE_START) only when confirm=true; otherwise
+    the tool returns a payload summary and does nothing.
+  - VINs are masked in all tool output (last 4 chars only).
+  - No passwords / S-PIN / CAPTCHA here: log in once with `porschecli`.
+
+Protocol reference: ../porsche-connect-api-probe/docs/FINDINGS.md
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from . import client, geocode, guidance, route
+from .session import connect, mask_vin
+
+app = MCPServer(
+    name="porsche-connect",
+    version="0.1.0",
+    instructions=(
+        "Plan EV routes with charging stops and send them to a Porsche's "
+        "navigation. send_route_to_car writes to the real car and defaults to "
+        "dry-run; call it with confirm=true only after the user has reviewed the "
+        "plan. VINs are masked in output."
+    ),
+)
+
+
+async def _get_vehicle(account, vin: str):
+    vehicle = await account.get_vehicle(vin)
+    if vehicle is None:
+        raise ValueError(f"vehicle {mask_vin(vin)} not found on this account")
+    return vehicle
+
+
+def _current_location(vehicle) -> dict[str, float] | None:
+    gps = vehicle.data.get("GPS_LOCATION", {}) or {}
+    if gps.get("latitude") is not None:
+        return {"latitude": gps["latitude"], "longitude": gps["longitude"]}
+    loc = gps.get("location")
+    if isinstance(loc, str) and "," in loc:
+        lat, lon = (float(x) for x in loc.split(",")[:2])
+        return {"latitude": lat, "longitude": lon}
+    return None
+
+
+def _current_soc(vehicle) -> int | None:
+    soc = vehicle.data.get("BATTERY_LEVEL", {})
+    if isinstance(soc, dict) and soc.get("percent") is not None:
+        return int(soc["percent"])
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Read-only tools
+# --------------------------------------------------------------------------- #
+@app.tool()
+async def list_vehicles() -> list[dict[str, Any]]:
+    """List the vehicles on the logged-in Porsche account (read-only).
+
+    Returns one entry per vehicle with a masked VIN, model name, model year and
+    whether it is currently connected. Use the masked VIN to identify a vehicle;
+    pass the full VIN (which you already know, e.g. from your own records) to the
+    other tools.
+    """
+    conn, account = connect()
+    try:
+        vehicles = await account.get_vehicles()
+        out = []
+        for v in vehicles:
+            out.append(
+                {
+                    "vin_masked": mask_vin(v.vin),
+                    "vin": v.vin,
+                    "model": v.model_name,
+                    "year": v.model_year,
+                    "connected": v.connected,
+                }
+            )
+        return out
+    finally:
+        await conn.close()
+
+
+@app.tool()
+async def vehicle_status(vin: str) -> dict[str, Any]:
+    """Read battery, location, range and key capabilities for one vehicle (read-only).
+
+    `vin` is the full vehicle identification number.
+    """
+    conn, account = connect()
+    try:
+        vehicle = await _get_vehicle(account, vin)
+        await vehicle.get_stored_overview()
+        try:
+            await vehicle.get_capabilities()
+            caps = vehicle.capabilities or {}
+        except Exception as exc:  # noqa: BLE001 - capabilities are best-effort
+            caps = {"error": repr(exc)}
+        loc = _current_location(vehicle)
+        return {
+            "vin_masked": mask_vin(vin),
+            "model": vehicle.model_name,
+            "year": vehicle.model_year,
+            "connected": vehicle.connected,
+            "battery_percent": _current_soc(vehicle),
+            "electric_range_km": vehicle.electric_range,
+            "remaining_range_km": vehicle.remaining_range,
+            "mileage_km": vehicle.mileage,
+            "location": loc,
+            "capabilities": caps,
+        }
+    finally:
+        await conn.close()
+
+
+@app.tool()
+async def calculate_route(
+    vin: str,
+    destination_latitude: float,
+    destination_longitude: float,
+    start_latitude: float | None = None,
+    start_longitude: float | None = None,
+    current_soc: int | None = None,
+    min_charge_at_destination: int = 10,
+    min_charge_at_charging_stops: int = 10,
+) -> dict[str, Any]:
+    """Plan a route with EV charging stops (ROUTE_CALCULATE, read-only; nothing sent to the car).
+
+    If start coordinates are omitted, the car's current location is used. If
+    current_soc is omitted, the car's live battery level is used (required by the
+    backend; without it ROUTE_CALCULATE returns 400 45F01). Returns a route
+    summary plus the list of planned charging stops (name, operator, power, uuid,
+    address, plug type) — exactly the data send_route_to_car needs.
+    """
+    conn, account = connect()
+    try:
+        vehicle = await _get_vehicle(account, vin)
+        await vehicle.get_stored_overview()
+        start = (
+            {"latitude": start_latitude, "longitude": start_longitude}
+            if start_latitude is not None and start_longitude is not None
+            else _current_location(vehicle)
+        )
+        if start is None:
+            return {"error": "no start location: pass start_latitude/longitude or ensure the car reports GPS"}
+        soc = current_soc if current_soc is not None else _current_soc(vehicle)
+        payload = route.build_payload(
+            vin,
+            start,
+            {"latitude": destination_latitude, "longitude": destination_longitude},
+            current_soc=soc,
+            min_charge_at_destination=min_charge_at_destination,
+            min_charge_at_charging_stops=min_charge_at_charging_stops,
+        )
+        try:
+            resp = await client.send_command(conn, vin, "ROUTE_CALCULATE", payload)
+        except client.ApiError as exc:
+            return {"error": "ROUTE_CALCULATE failed", "status": exc.status, "body": exc.body}
+        return {
+            "vin_masked": mask_vin(vin),
+            "start": start,
+            "current_soc": soc,
+            "result": (resp.get("status") or {}).get("result"),
+            "summary": route.route_summary(resp),
+            "charging_stops": route.parse_charging_stops(resp),
+        }
+    finally:
+        await conn.close()
+
+
+@app.tool()
+async def search_charging(
+    latitude: float | None = None,
+    longitude: float | None = None,
+    radius_m: int = 3000,
+    path: list[dict[str, float]] | None = None,
+    search_distance_m: int = 2000,
+) -> dict[str, Any]:
+    """Search Porsche's charging-POI database (read-only).
+
+    Two modes:
+      - perimeter: pass latitude + longitude (+ optional radius_m) for chargers
+        around a point.
+      - path: pass `path` as a list of {latitude, longitude} points (+ optional
+        search_distance_m) for chargers along a route.
+    Returns id, name, coordinates, operator and max power for each POI. The `id`
+    is Porsche's charging-park identifier.
+    """
+    conn, _ = connect()
+    try:
+        if path:
+            body = {
+                "path": {
+                    "coordinates": [{"lat": p["latitude"], "lon": p["longitude"]} for p in path],
+                    "searchDistance": search_distance_m,
+                }
+            }
+        elif latitude is not None and longitude is not None:
+            body = {"perimeter": {"center": {"lat": latitude, "lon": longitude}, "radius": radius_m}}
+        else:
+            return {"error": "pass latitude+longitude (perimeter) or path (list of points)"}
+        try:
+            data = await client.poi_search(conn, body)
+        except client.ApiError as exc:
+            return {"error": "charging search failed", "status": exc.status, "body": exc.body}
+        pois = data.get("pois", []) if isinstance(data, dict) else []
+        results = []
+        for p in pois:
+            pos = (p.get("location") or {}).get("position", {})
+            ch = p.get("charging", {}) or {}
+            cpo = (ch.get("charge_point_operator") or {}).get("name")
+            max_kw = None
+            for dev in ch.get("charging_devices", []) or []:
+                for cp in dev.get("charging_points", []) or []:
+                    kw = (cp.get("power_specs") or {}).get("nominal_power_output")
+                    if kw and (max_kw is None or kw > max_kw):
+                        max_kw = kw
+            results.append(
+                {
+                    "id": p.get("id"),
+                    "name": p.get("name"),
+                    "latitude": pos.get("lat"),
+                    "longitude": pos.get("lon"),
+                    "operator": cpo,
+                    "max_kw": max_kw,
+                }
+            )
+        return {"count": len(results), "pois": results}
+    finally:
+        await conn.close()
+
+
+@app.tool()
+async def resolve_destination(
+    query: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict[str, Any]:
+    """Resolve a destination to coordinates + address tokens via an external geocoder (read-only).
+
+    Pass either `query` (a place name or address -> forward geocode) or
+    `latitude`+`longitude` (-> reverse geocode). Returns the coordinates, the
+    display name, and the address tokens (city/street/houseNumber/postCode/
+    state/country/countryCode) that GUIDANCE_START needs for the final
+    destination. `ready_for_guidance` is true when the tokens are complete enough
+    to avoid a 424 Failed Dependency (§13.6). Porsche's own API cannot geocode,
+    so this uses OpenStreetMap Nominatim by default.
+    """
+    try:
+        if query:
+            rows = await geocode.forward(query, limit=1)
+            if not rows:
+                return {"error": f"no geocoder match for {query!r}"}
+            resolved = rows[0]
+        elif latitude is not None and longitude is not None:
+            resolved = await geocode.reverse(latitude, longitude)
+        else:
+            return {"error": "pass query, or latitude+longitude"}
+    except Exception as exc:  # noqa: BLE001 - surface geocoder/network errors
+        return {"error": f"geocoder failed: {exc!r}"}
+    resolved["ready_for_guidance"] = guidance.is_address_resolved(resolved)
+    return resolved
+
+
+# --------------------------------------------------------------------------- #
+# Write tool (sends to the car) — dry-run by default
+# --------------------------------------------------------------------------- #
+@app.tool()
+async def send_route_to_car(
+    vin: str,
+    destination_query: str | None = None,
+    destination_latitude: float | None = None,
+    destination_longitude: float | None = None,
+    start_latitude: float | None = None,
+    start_longitude: float | None = None,
+    current_soc: int | None = None,
+    min_charge_at_destination: int = 10,
+    min_charge_at_charging_stops: int = 10,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    """Send a planned EV route to the car's navigation (ROUTE_CALCULATE -> GUIDANCE_START).
+
+    THIS WRITES TO THE REAL CAR. It is dry-run by default: with confirm=false it
+    resolves the destination, runs ROUTE_CALCULATE, builds the GUIDANCE_START
+    payload and returns a summary WITHOUT sending GUIDANCE_START. Review the
+    summary, then call again with confirm=true to actually send.
+
+    Give the destination as either destination_query (a place name/address, which
+    is geocoded) or destination_latitude+destination_longitude (reverse-geocoded
+    to fill address tokens). The final destination must be address-resolved or
+    GUIDANCE_START fails with 424; charging stops come from ROUTE_CALCULATE and
+    are resolved automatically.
+    """
+    # 1) Resolve the destination (needs full address tokens for GUIDANCE_START).
+    try:
+        if destination_query:
+            rows = await geocode.forward(destination_query, limit=1)
+            if not rows:
+                return {"error": f"no geocoder match for {destination_query!r}"}
+            dest = rows[0]
+        elif destination_latitude is not None and destination_longitude is not None:
+            dest = await geocode.reverse(destination_latitude, destination_longitude)
+        else:
+            return {"error": "pass destination_query, or destination_latitude+destination_longitude"}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"geocoder failed: {exc!r}"}
+
+    if not guidance.is_address_resolved(dest):
+        return {
+            "error": "destination address could not be resolved well enough for GUIDANCE_START "
+            "(would 424). Try a more specific destination_query.",
+            "resolved": dest,
+        }
+
+    conn, account = connect()
+    try:
+        vehicle = await _get_vehicle(account, vin)
+        await vehicle.get_stored_overview()
+        start = (
+            {"latitude": start_latitude, "longitude": start_longitude}
+            if start_latitude is not None and start_longitude is not None
+            else _current_location(vehicle)
+        )
+        if start is None:
+            return {"error": "no start location: pass start_latitude/longitude or ensure the car reports GPS"}
+        soc = current_soc if current_soc is not None else _current_soc(vehicle)
+
+        # 2) ROUTE_CALCULATE (always runs; it is a read/plan, not a car write).
+        rc_payload = route.build_payload(
+            vin,
+            start,
+            {"latitude": dest["latitude"], "longitude": dest["longitude"]},
+            current_soc=soc,
+            min_charge_at_destination=min_charge_at_destination,
+            min_charge_at_charging_stops=min_charge_at_charging_stops,
+        )
+        try:
+            rc_resp = await client.send_command(conn, vin, "ROUTE_CALCULATE", rc_payload)
+        except client.ApiError as exc:
+            return {"error": "ROUTE_CALCULATE failed", "status": exc.status, "body": exc.body}
+
+        stops = route.parse_charging_stops(rc_resp)
+        summary = route.route_summary(rc_resp)
+
+        # 3) Build the GUIDANCE_START payload (charging POIs + final destination).
+        gs_payload = guidance.build_payload(
+            stops,
+            dest,
+            min_charge_at_destination=min_charge_at_destination,
+            min_charge_at_charging_stops=min_charge_at_charging_stops,
+        )
+
+        plan = {
+            "vin_masked": mask_vin(vin),
+            "start": start,
+            "current_soc": soc,
+            "destination": {
+                "name": dest["tokens"].get("name"),
+                "latitude": dest["latitude"],
+                "longitude": dest["longitude"],
+                "address": dest.get("display_name"),
+            },
+            "route_summary": summary,
+            "charging_stops": [
+                {"name": s["name"], "operator": s["operator"], "power_kw": s["power_kw"],
+                 "target_soc": s["target_soc"]}
+                for s in stops
+            ],
+            "guidance_destination_count": len(gs_payload["guidanceDestinations"]),
+        }
+
+        if not confirm:
+            plan["dry_run"] = True
+            plan["note"] = (
+                "Dry run: ROUTE_CALCULATE ran, GUIDANCE_START was NOT sent. "
+                "Review this plan, then call again with confirm=true to send it to the car."
+            )
+            return plan
+
+        # 4) GUIDANCE_START — the real write to the car.
+        try:
+            gs_resp = await client.send_command(conn, vin, "GUIDANCE_START", gs_payload)
+        except client.ApiError as exc:
+            return {"error": "GUIDANCE_START failed", "status": exc.status, "body": exc.body, "plan": plan}
+
+        plan["dry_run"] = False
+        plan["result"] = (gs_resp.get("status") or {}).get("result")
+        plan["sent"] = True
+        return plan
+    finally:
+        await conn.close()
+
+
+def main() -> None:
+    app.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

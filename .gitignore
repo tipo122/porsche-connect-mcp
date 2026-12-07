@@ -6,3 +6,8 @@ porsche.session.bak*
 .venv/
 .guidance*.json
 .routecalc*.json
+
+# build artifacts
+*.egg-info/
+build/
+dist/
