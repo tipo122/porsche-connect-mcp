@@ -1,4 +1,127 @@
 # porsche-connect-mcp
 
-Porsche Connect の MCP サーバ（自分専用）。
-仕様は `../porsche-connect-api-probe/docs/FINDINGS.md`（ROUTE_CALCULATE / GUIDANCE_START / POI検索 / 住所解決要件§13.6）を参照。
+Porsche Connect（新 API `api.ppa.porsche.com/app`）の **MCP サーバ**（作者専用ツール）。
+Claude などの MCP クライアントから、Taycan 相手に
+
+- 車両の状態確認（バッテリー・位置・レンジ）
+- EV 充電プラン込みのルート計算（`ROUTE_CALCULATE`）
+- 充電スポット検索
+- 目的地の住所解決（外部ジオコーダ）
+- **ルート＋充電プランを実車のナビへ送信（`GUIDANCE_START`、既定 dry-run）**
+
+を呼べる。プロトコルは隣の解析レポ
+[`../porsche-connect-api-probe/docs/FINDINGS.md`](../porsche-connect-api-probe/docs/FINDINGS.md)
+で実車相手に解明・検証済み（ROUTE_CALCULATE / GUIDANCE_START / POI 検索 / 住所解決要件 §13.6）。
+
+> ⚠️ 非公式。Porsche の API をリバースエンジニアリングした解析に基づく個人利用ツール。
+> 実車のナビに書き込む操作を含むので、送信系は既定 dry-run・明示確認必須にしてある。
+
+## セットアップ
+
+### 1. 依存のインストール
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e .
+```
+
+### 2. ログイン（トークンの用意）
+
+このサーバは **パスワード・S-PIN・CAPTCHA を一切扱わない**。ログインは
+`pyporscheconnectapi` 付属の `porschecli` で一度だけ行い、生成される
+セッションファイル（OAuth トークン）を読むだけ。
+
+```bash
+porschecli            # email + password（必要なら CAPTCHA）でログイン
+```
+
+`porschecli` が書き出したトークンファイルを `porsche.session` として置く。
+探索順は次のとおり（`PORSCHE_SESSION` 環境変数で明示指定も可）:
+
+1. `PORSCHE_SESSION`（環境変数でフルパス指定）
+2. `./porsche.session`
+3. `~/.config/porsche-connect-mcp/porsche.session`
+4. `~/.porsche.session`
+
+> `porsche.session` にはアクセストークンが入る。`.gitignore` 済みで、**絶対にコミットしない**。
+> アクセストークンは期限切れ時にライブラリが自動リフレッシュする。
+
+### 3. MCP クライアントに登録
+
+Claude Desktop などの MCP 設定（例）:
+
+```json
+{
+  "mcpServers": {
+    "porsche-connect": {
+      "command": "/path/to/porsche-connect-mcp/.venv/bin/porsche-connect-mcp",
+      "env": { "PORSCHE_SESSION": "/path/to/porsche.session" }
+    }
+  }
+}
+```
+
+`python -m porsche_connect_mcp.server` でも起動できる（stdio トランスポート）。
+
+## ツール一覧
+
+| ツール | 種別 | 説明 |
+|---|---|---|
+| `list_vehicles` | 読取 | アカウントの車両一覧（VIN はマスク表示） |
+| `vehicle_status` | 読取 | バッテリー残量・位置・レンジ・capability |
+| `calculate_route` | 読取 | `ROUTE_CALCULATE`。ルート＋充電ストップを計算（車には送らない） |
+| `search_charging` | 読取 | 充電 POI 検索（`perimeter`＝地点周辺 / `path`＝ルート沿い） |
+| `resolve_destination` | 読取 | 地名/住所↔座標を外部ジオコーダで解決し GUIDANCE 用トークンを生成 |
+| `send_route_to_car` | **書込** | `ROUTE_CALCULATE`→`GUIDANCE_START`。**既定 dry-run**、`confirm=true` で実送信 |
+
+### 使い方の例（Claude への指示イメージ）
+
+- 「今の充電残量とどこにいるか教えて」→ `vehicle_status`
+- 「自宅からミュンヘン中心部までのルートと充電計画を出して」→ `calculate_route`
+- 「そのルートを車に送って」→ `send_route_to_car`（まず dry-run → 内容確認 → `confirm=true`）
+
+### `send_route_to_car` の流れ（安全設計）
+
+1. 目的地を解決（`destination_query` を地名/住所でジオコード、または座標を逆ジオコード）。
+   - **最終目的地は住所トークン完備が必須**。座標＋名前だけの生ピンは `GUIDANCE_START` が
+     **424 Failed Dependency** を返す（FINDINGS §13.6）。住所解決に失敗したら送信前に止まる。
+2. `ROUTE_CALCULATE` を実行（計算のみ。充電ストップの座標・運用者・出力・UUID を取得）。
+   - 充電プランナーの必須パラメータ（`currentChargeInSoC` / `minChargeAt*`）を自動付与。
+     無いと **400 `45F01`**（FINDINGS §13.5）。SoC は車両のライブ値を既定で使用。
+3. `GUIDANCE_START` ペイロードを組み立て、**`confirm=false`（既定）なら要約だけ返して送信しない**。
+4. 内容を確認のうえ `confirm=true` で呼ぶと、純正アプリと同順（`ROUTE_CALCULATE`→`GUIDANCE_START`）で
+   実車のナビへ送信。成功応答は `result: "PERFORMED"`。
+
+## 実車書き込みに関する注意
+
+- `send_route_to_car` の `confirm=true` は **本物の車のナビに経由地・目的地を書き込む**。
+  走行中・他人が運転中などの状況に注意。送信前に必ず dry-run の要約を確認すること。
+- 送信できるのは目的地・充電経由地・回避/充電の制約まで。任意の消費量・充電時間を車に
+  強制する口は無い（充電量/時間は車/プランナー側が計算）。
+
+## プライバシー / コミット禁止物
+
+このリポジトリは public。以下は `.gitignore` 済みで**絶対にコミットしない**:
+
+- `porsche.session`（OAuth トークン）
+- 実 VIN・実 GPS 座標・実 POI 名を含むダンプ（`.guidance*.json` / `.routecalc*.json` 等）
+
+VIN はツールの出力で末尾4桁以外をマスクする。ジオコーダ（Nominatim）へのリクエストには
+個人情報を載せない（User-Agent は汎用名）。
+
+## 構成
+
+```
+porsche_connect_mcp/
+  server.py      MCP サーバ本体（6 ツール）
+  session.py     porsche.session 読込・Connection 構築・VIN マスク
+  client.py      /commands POST・POI 検索の薄いラッパ（エラーを構造化）
+  route.py       ROUTE_CALCULATE ペイロード組立・応答パース
+  guidance.py    GUIDANCE_START ペイロード組立（充電 POI / 最終目的地エントリ）
+  geocode.py     外部ジオコーダ（既定 OSM Nominatim）アダプタ
+```
+
+## ライセンス
+
+MIT
