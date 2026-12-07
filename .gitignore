@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+porsche.session
+porsche.session.bak*
+.env
+.venv/
+.guidance*.json
+.routecalc*.json
