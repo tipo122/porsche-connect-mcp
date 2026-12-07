@@ -1,0 +1,18 @@
+# Cloud Build へアップロードするビルド文脈から除外する。
+# ★ トークンや実データを絶対にクラウドビルドへ送らない。
+.git/
+.venv/
+*.egg-info/
+build/
+dist/
+__pycache__/
+
+# 認証トークン・実データ（Secret Manager 経由で渡す。ビルド文脈には入れない）
+porsche.session
+porsche.session.bak*
+.guidance*.json
+.routecalc*.json
+
+# プロキシ CA 等（イメージに焼かない）
+certs/*
+!certs/.gitkeep

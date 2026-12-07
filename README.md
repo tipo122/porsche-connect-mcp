@@ -83,6 +83,13 @@ MCP サーバは **stdio** で通信するので、クライアントが `docker
 - セッションファイルはホストのパスを絶対パスでマウントする（`:ro` 読取専用で十分）。
 - デバッグで手動起動するだけなら `make run`（開発コンテナ内で stdio 起動）でもよい。
 
+### 4. Cloud Run で動かす（任意）
+
+HTTP モード（`MCP_TRANSPORT=streamable-http`）で Cloud Run に載せる雛形を
+[`deploy/`](deploy/README.md) に用意している。トークンは Secret Manager 経由、
+既定は **IAM 非公開**（実車を操作できるため、認証層なしでは公開しない）。
+iPhone の Claude から Google ログインで使う構成は認証層とセットの次ステップ。
+
 ## ツール一覧
 
 | ツール | 種別 | 説明 |
