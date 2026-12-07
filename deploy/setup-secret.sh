@@ -30,13 +30,17 @@ else
   gcloud secrets create "$SECRET" --project "$PROJECT" \
     --replication-policy=automatic --data-file="$SESSION_FILE"
 fi
-# Cloud Run の実行サービスアカウント（既定は Compute default SA）に読取権限を付与。
-# 別の SA を使う場合は RUNTIME_SA を指定。
+# Cloud Run の実行サービスアカウント（既定は Compute default SA）に、この Secret に
+# 限定して権限を付与する。別の SA を使う場合は RUNTIME_SA を指定。
+#   secretAccessor        : 最新トークンの読み取り
+#   secretVersionManager  : 更新トークンの書き戻し(新バージョン追加)と古いバージョンの破棄
 PNUM="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
 RUNTIME_SA="${RUNTIME_SA:-${PNUM}-compute@developer.gserviceaccount.com}"
-echo "[secret] granting secretAccessor to $RUNTIME_SA"
-gcloud secrets add-iam-policy-binding "$SECRET" --project "$PROJECT" \
-  --member="serviceAccount:$RUNTIME_SA" \
-  --role="roles/secretmanager.secretAccessor" >/dev/null
+for ROLE in roles/secretmanager.secretAccessor roles/secretmanager.secretVersionManager; do
+  echo "[secret] granting $ROLE to $RUNTIME_SA"
+  gcloud secrets add-iam-policy-binding "$SECRET" --project "$PROJECT" \
+    --member="serviceAccount:$RUNTIME_SA" \
+    --role="$ROLE" >/dev/null
+done
 
 echo "[secret] done: projects/$PROJECT/secrets/$SECRET (latest)"

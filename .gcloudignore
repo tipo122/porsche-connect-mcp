@@ -16,3 +16,4 @@ porsche.session.bak*
 # プロキシ CA 等（イメージに焼かない）
 certs/*
 !certs/.gitkeep
+*.session

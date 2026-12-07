@@ -24,7 +24,7 @@ REGION="${REGION:-asia-northeast1}"
 SERVICE="${SERVICE:-porsche-connect-mcp}"
 SECRET="${SECRET:-porsche-session}"
 ALLOW_UNAUTH="${ALLOW_UNAUTH:-false}"
-SESSION_MOUNT="/secrets/porsche.session"
+SECRET_RESOURCE="projects/$PROJECT/secrets/$SECRET"
 
 AUTH_FLAG="--no-allow-unauthenticated"
 if [ "$ALLOW_UNAUTH" = "true" ]; then
@@ -41,10 +41,14 @@ gcloud run deploy "$SERVICE" \
   --project "$PROJECT" \
   --region "$REGION" \
   --port 8080 \
-  --cpu 1 --memory 512Mi --max-instances 2 \
-  --set-env-vars "MCP_TRANSPORT=streamable-http,PORSCHE_SESSION=$SESSION_MOUNT" \
-  --set-secrets "$SESSION_MOUNT=$SECRET:latest" \
+  --cpu 1 --memory 512Mi \
+  --max-instances 1 \
+  --set-env-vars "MCP_TRANSPORT=streamable-http,PORSCHE_SECRET=$SECRET_RESOURCE" \
+  --clear-secrets \
   $AUTH_FLAG
+# トークンはファイルマウントせず、サーバが Secret Manager API で直接読み書きする
+# （更新されたトークンを新バージョンとして書き戻すため）。
+# --max-instances 1: 複数インスタンスが同じリフレッシュトークンで同時に更新しないように。
 
 echo "[deploy] done. URL:"
 gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \

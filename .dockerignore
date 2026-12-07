@@ -8,3 +8,4 @@ porsche.session
 porsche.session.bak*
 .guidance*.json
 .routecalc*.json
+*.session

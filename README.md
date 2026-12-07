@@ -57,7 +57,10 @@ porschecli            # email + password（必要なら CAPTCHA）でログイ�
 4. `~/.porsche.session`
 
 > `porsche.session` にはアクセストークンが入る。`.gitignore` 済みで、**絶対にコミットしない**。
-> アクセストークンは期限切れ時にライブラリが自動リフレッシュする。
+> アクセストークンは期限切れ時にライブラリが自動リフレッシュし、**更新されたトークンは
+> サーバが同じファイルに書き戻す**（`porschecli` と同じ挙動。リフレッシュトークンが
+> ローテーションされても次回起動時に最新を使える）。そのためファイルは**書き込み可能**で
+> マウントすること。同じファイルを `porschecli` と共有してよいが、同時には使わない。
 
 ### 3. MCP クライアントに登録
 
@@ -71,7 +74,8 @@ MCP サーバは **stdio** で通信するので、クライアントが `docker
       "command": "docker",
       "args": [
         "run", "-i", "--rm",
-        "-v", "/absolute/path/to/porsche.session:/app/porsche.session:ro",
+        "-v", "/Users/you/.config/porsche-connect-mcp:/data",
+        "-e", "PORSCHE_SESSION=/data/porsche.session",
         "porsche-connect-mcp"
       ]
     }
@@ -80,7 +84,9 @@ MCP サーバは **stdio** で通信するので、クライアントが `docker
 ```
 
 - イメージ名 `porsche-connect-mcp` は `make build`（= `docker compose build`）で作られる。
-- セッションファイルはホストのパスを絶対パスでマウントする（`:ro` 読取専用で十分）。
+- トークンファイルを置いた**ディレクトリ**を絶対パスで、**読み書き可能**でマウントする
+  （`:ro` にしない）。ディレクトリごとマウントすると書き戻しが原子的（一時ファイル→置換）に
+  なる。ファイル単体のマウントでも動くが、その場合は上書き保存になる。
 - デバッグで手動起動するだけなら `make run`（開発コンテナ内で stdio 起動）でもよい。
 
 ### 4. Cloud Run で動かす（任意）
@@ -141,7 +147,7 @@ VIN はツールの出力で末尾4桁以外をマスクする。ジオコーダ
 ```
 porsche_connect_mcp/
   server.py      MCP サーバ本体（6 ツール）
-  session.py     porsche.session 読込・Connection 構築・VIN マスク
+  session.py     トークン読込・書き戻し(ファイル/Secret Manager)・接続共有・VIN マスク
   client.py      /commands POST・POI 検索の薄いラッパ（エラーを構造化）
   route.py       ROUTE_CALCULATE ペイロード組立・応答パース
   guidance.py    GUIDANCE_START ペイロード組立（充電 POI / 最終目的地エントリ）

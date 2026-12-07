@@ -24,7 +24,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from . import client, geocode, guidance, route
-from .session import connect, mask_vin
+from .session import acquire, mask_vin, release
 
 app = MCPServer(
     name="porsche-connect",
@@ -36,6 +36,14 @@ app = MCPServer(
         "plan. VINs are masked in output."
     ),
 )
+
+# HTTP client libraries log every request URL at INFO. Porsche API URLs contain
+# the VIN (/connect/v1/vehicles/{VIN}/...), so keep them out of the logs
+# (stderr locally, Cloud Logging on Cloud Run).
+import logging as _logging  # noqa: E402
+
+for _name in ("httpx", "httpcore", "pyporscheconnectapi"):
+    _logging.getLogger(_name).setLevel(_logging.WARNING)
 
 
 async def _get_vehicle(account, vin: str):
@@ -135,7 +143,7 @@ async def list_vehicles() -> list[dict[str, Any]]:
     pass the full VIN (which you already know, e.g. from your own records) to the
     other tools.
     """
-    conn, account = connect()
+    conn, account = await acquire()
     try:
         vehicles = await account.get_vehicles()
         out = []
@@ -151,7 +159,7 @@ async def list_vehicles() -> list[dict[str, Any]]:
             )
         return out
     finally:
-        await conn.close()
+        await release()
 
 
 @app.tool()
@@ -160,7 +168,7 @@ async def vehicle_status(vin: str) -> dict[str, Any]:
 
     `vin` is the full vehicle identification number.
     """
-    conn, account = connect()
+    conn, account = await acquire()
     try:
         vehicle = await _get_vehicle(account, vin)
         await vehicle.get_stored_overview()
@@ -183,7 +191,7 @@ async def vehicle_status(vin: str) -> dict[str, Any]:
             "capabilities": caps,
         }
     finally:
-        await conn.close()
+        await release()
 
 
 @app.tool()
@@ -205,7 +213,7 @@ async def calculate_route(
     summary plus the list of planned charging stops (name, operator, power, uuid,
     address, plug type) — exactly the data send_route_to_car needs.
     """
-    conn, account = connect()
+    conn, account = await acquire()
     try:
         vehicle = await _get_vehicle(account, vin)
         await vehicle.get_stored_overview()
@@ -238,7 +246,7 @@ async def calculate_route(
             "charging_stops": route.parse_charging_stops(resp),
         }
     finally:
-        await conn.close()
+        await release()
 
 
 @app.tool()
@@ -259,7 +267,7 @@ async def search_charging(
     Returns id, name, coordinates, operator and max power for each POI. The `id`
     is Porsche's charging-park identifier.
     """
-    conn, _ = connect()
+    conn, _ = await acquire()
     try:
         if path:
             body = {
@@ -300,7 +308,7 @@ async def search_charging(
             )
         return {"count": len(results), "pois": results}
     finally:
-        await conn.close()
+        await release()
 
 
 @app.tool()
@@ -329,13 +337,13 @@ async def resolve_destination(
     geocode names). `name` overrides the destination's display name in the
     tokens. Call with different `method` values to compare both before sending.
     """
-    conn, _ = connect()
+    conn, _ = await acquire()
     try:
         resolved = await _resolve(
             conn, query=query, latitude=latitude, longitude=longitude, name=name, method=method
         )
     finally:
-        await conn.close()
+        await release()
     if "error" in resolved:
         return resolved
     resolved["ready_for_guidance"] = guidance.is_address_resolved(resolved)
@@ -376,7 +384,7 @@ async def send_route_to_car(
     if not destination_query and (destination_latitude is None or destination_longitude is None):
         return {"error": "pass destination_query, or destination_latitude+destination_longitude"}
 
-    conn, account = connect()
+    conn, account = await acquire()
     try:
         # 1) Resolve the destination (needs full address tokens for GUIDANCE_START).
         dest = await _resolve(
@@ -470,7 +478,7 @@ async def send_route_to_car(
         plan["sent"] = True
         return plan
     finally:
-        await conn.close()
+        await release()
 
 
 def main() -> None:
