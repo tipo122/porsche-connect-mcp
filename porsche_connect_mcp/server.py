@@ -63,6 +63,66 @@ def _current_soc(vehicle) -> int | None:
     return None
 
 
+async def _resolve(
+    conn,
+    *,
+    query: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    name: str | None = None,
+    method: str = "auto",
+) -> dict[str, Any]:
+    """Resolve a destination to coords + address tokens.
+
+    method:
+      - "auto" (default): Porsche charging-POI DB first (no external dependency),
+        external geocoder (Nominatim) as fallback.
+      - "porsche": Porsche POI DB only.
+      - "nominatim": external geocoder only.
+
+    A place-name `query` can only be geocoded by the external geocoder (Porsche's
+    API has no free-text geocoding), so query always goes to Nominatim; `method`
+    only chooses the backend for the coordinate -> address (reverse) case.
+    Returns a resolved dict with a `source` field, or {"error": ...}.
+    """
+    # Place name -> must use external geocoder to get coordinates at all.
+    if query:
+        if method == "porsche":
+            return {"error": "Porsche API cannot geocode place names; use coordinates for method=porsche"}
+        rows = await geocode.forward(query, limit=1)
+        if not rows:
+            return {"error": f"no geocoder match for {query!r}"}
+        return rows[0]
+
+    if latitude is None or longitude is None:
+        return {"error": "pass query, or latitude+longitude"}
+
+    # Coordinate -> address.
+    porsche_result: dict[str, Any] | None = None
+    if method in ("auto", "porsche"):
+        try:
+            porsche_result = await client.nearest_poi_address(conn, latitude, longitude)
+        except client.ApiError:
+            porsche_result = None
+        if porsche_result and name:
+            porsche_result["tokens"]["name"] = name
+        if porsche_result and guidance.is_address_resolved(porsche_result):
+            return porsche_result
+        if method == "porsche":
+            return porsche_result or {"error": "no Porsche POI near those coordinates"}
+
+    # auto fallback, or method == "nominatim".
+    try:
+        nominatim_result = await geocode.reverse(latitude, longitude)
+    except Exception as exc:  # noqa: BLE001
+        if porsche_result:
+            return porsche_result  # better than nothing
+        return {"error": f"geocoder failed: {exc!r}"}
+    if name:
+        nominatim_result["tokens"]["name"] = name
+    return nominatim_result
+
+
 # --------------------------------------------------------------------------- #
 # Read-only tools
 # --------------------------------------------------------------------------- #
@@ -248,29 +308,36 @@ async def resolve_destination(
     query: str | None = None,
     latitude: float | None = None,
     longitude: float | None = None,
+    name: str | None = None,
+    method: str = "auto",
 ) -> dict[str, Any]:
-    """Resolve a destination to coordinates + address tokens via an external geocoder (read-only).
+    """Resolve a destination to coordinates + address tokens (read-only).
 
-    Pass either `query` (a place name or address -> forward geocode) or
-    `latitude`+`longitude` (-> reverse geocode). Returns the coordinates, the
-    display name, and the address tokens (city/street/houseNumber/postCode/
-    state/country/countryCode) that GUIDANCE_START needs for the final
-    destination. `ready_for_guidance` is true when the tokens are complete enough
-    to avoid a 424 Failed Dependency (§13.6). Porsche's own API cannot geocode,
-    so this uses OpenStreetMap Nominatim by default.
+    Pass either `query` (a place name/address) or `latitude`+`longitude`. Returns
+    the coordinates, display name, a `source` field, and the address tokens
+    (city/street/houseNumber/postCode/state/country/countryCode) that
+    GUIDANCE_START needs for the final destination. `ready_for_guidance` is true
+    when the tokens are complete enough to avoid a 424 Failed Dependency (§13.6).
+
+    For a coordinate -> address, `method` chooses the backend:
+      - "auto" (default): Porsche's charging-POI database first (no external
+        dependency; gives the correct municipality), external geocoder
+        (Nominatim) as fallback for house-number precision.
+      - "porsche": Porsche POI DB only.
+      - "nominatim": external geocoder only.
+    A place-name `query` always uses the external geocoder (Porsche cannot
+    geocode names). `name` overrides the destination's display name in the
+    tokens. Call with different `method` values to compare both before sending.
     """
+    conn, _ = connect()
     try:
-        if query:
-            rows = await geocode.forward(query, limit=1)
-            if not rows:
-                return {"error": f"no geocoder match for {query!r}"}
-            resolved = rows[0]
-        elif latitude is not None and longitude is not None:
-            resolved = await geocode.reverse(latitude, longitude)
-        else:
-            return {"error": "pass query, or latitude+longitude"}
-    except Exception as exc:  # noqa: BLE001 - surface geocoder/network errors
-        return {"error": f"geocoder failed: {exc!r}"}
+        resolved = await _resolve(
+            conn, query=query, latitude=latitude, longitude=longitude, name=name, method=method
+        )
+    finally:
+        await conn.close()
+    if "error" in resolved:
+        return resolved
     resolved["ready_for_guidance"] = guidance.is_address_resolved(resolved)
     return resolved
 
@@ -289,6 +356,7 @@ async def send_route_to_car(
     current_soc: int | None = None,
     min_charge_at_destination: int = 10,
     min_charge_at_charging_stops: int = 10,
+    destination_resolver: str = "auto",
     confirm: bool = False,
 ) -> dict[str, Any]:
     """Send a planned EV route to the car's navigation (ROUTE_CALCULATE -> GUIDANCE_START).
@@ -299,34 +367,35 @@ async def send_route_to_car(
     summary, then call again with confirm=true to actually send.
 
     Give the destination as either destination_query (a place name/address, which
-    is geocoded) or destination_latitude+destination_longitude (reverse-geocoded
-    to fill address tokens). The final destination must be address-resolved or
+    is geocoded) or destination_latitude+destination_longitude (resolved to
+    address tokens). The final destination must be address-resolved or
     GUIDANCE_START fails with 424; charging stops come from ROUTE_CALCULATE and
-    are resolved automatically.
+    are resolved automatically. `destination_resolver` is auto/porsche/nominatim
+    for the coordinate case (see resolve_destination).
     """
-    # 1) Resolve the destination (needs full address tokens for GUIDANCE_START).
-    try:
-        if destination_query:
-            rows = await geocode.forward(destination_query, limit=1)
-            if not rows:
-                return {"error": f"no geocoder match for {destination_query!r}"}
-            dest = rows[0]
-        elif destination_latitude is not None and destination_longitude is not None:
-            dest = await geocode.reverse(destination_latitude, destination_longitude)
-        else:
-            return {"error": "pass destination_query, or destination_latitude+destination_longitude"}
-    except Exception as exc:  # noqa: BLE001
-        return {"error": f"geocoder failed: {exc!r}"}
-
-    if not guidance.is_address_resolved(dest):
-        return {
-            "error": "destination address could not be resolved well enough for GUIDANCE_START "
-            "(would 424). Try a more specific destination_query.",
-            "resolved": dest,
-        }
+    if not destination_query and (destination_latitude is None or destination_longitude is None):
+        return {"error": "pass destination_query, or destination_latitude+destination_longitude"}
 
     conn, account = connect()
     try:
+        # 1) Resolve the destination (needs full address tokens for GUIDANCE_START).
+        dest = await _resolve(
+            conn,
+            query=destination_query,
+            latitude=destination_latitude,
+            longitude=destination_longitude,
+            method=destination_resolver,
+        )
+        if "error" in dest:
+            return dest
+        if not guidance.is_address_resolved(dest):
+            return {
+                "error": "destination address could not be resolved well enough for "
+                "GUIDANCE_START (would 424). Try a more specific destination_query, "
+                "or destination_resolver='nominatim'.",
+                "resolved": dest,
+            }
+
         vehicle = await _get_vehicle(account, vin)
         await vehicle.get_stored_overview()
         start = (

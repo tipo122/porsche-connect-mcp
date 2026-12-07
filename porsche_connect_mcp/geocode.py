@@ -78,6 +78,7 @@ async def forward(query: str, *, limit: int = 1) -> list[dict[str, Any]]:
                 "longitude": float(r["lon"]),
                 "display_name": r.get("display_name"),
                 "tokens": tokens,
+                "source": "nominatim",
             }
         )
     return out
@@ -98,4 +99,5 @@ async def reverse(lat: float, lon: float) -> dict[str, Any]:
         "longitude": lon,
         "display_name": r.get("display_name"),
         "tokens": tokens,
+        "source": "nominatim",
     }
