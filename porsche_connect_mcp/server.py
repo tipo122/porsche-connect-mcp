@@ -474,7 +474,26 @@ async def send_route_to_car(
 
 
 def main() -> None:
-    app.run("stdio")
+    """Run the server.
+
+    Transport is chosen by MCP_TRANSPORT (default "stdio"), so the stdio behaviour
+    used by local MCP clients is unchanged. Set MCP_TRANSPORT=streamable-http to
+    serve over HTTP (e.g. on Cloud Run): it binds 0.0.0.0:$PORT at path /mcp and
+    runs stateless (no sticky sessions), which suits a scale-to-zero service.
+    """
+    import os
+
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport in ("http", "streamable-http"):
+        app.run(
+            "streamable-http",
+            host=os.environ.get("HOST", "0.0.0.0"),  # noqa: S104 - Cloud Run requires 0.0.0.0
+            port=int(os.environ.get("PORT", "8080")),
+            streamable_http_path=os.environ.get("MCP_PATH", "/mcp"),
+            stateless_http=True,
+        )
+    else:
+        app.run("stdio")
 
 
 if __name__ == "__main__":
