@@ -11,3 +11,7 @@ porsche.session.bak*
 *.egg-info/
 build/
 dist/
+
+# プロキシ/クラウドの CA（certs/ に置く実体はコミットしない。.gitkeep は残す）
+certs/*
+!certs/.gitkeep

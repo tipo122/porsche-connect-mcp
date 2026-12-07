@@ -1,0 +1,16 @@
+# 開発用。ソースをマウントしてコンテナ内で編集・テストする。
+# MCP サーバそのものの起動は MCP クライアントが `docker run -i` で行う（README 参照）。
+services:
+  dev:
+    build: .
+    image: porsche-connect-mcp
+    container_name: porsche-connect-mcp
+    volumes:
+      - ./:/app
+    working_dir: /app
+    environment:
+      # porsche.session をリポジトリ直下に置く前提（.gitignore 済み）
+      PORSCHE_SESSION: /app/porsche.session
+    stdin_open: true
+    tty: true
+    command: sleep infinity

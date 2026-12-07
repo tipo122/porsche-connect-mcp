@@ -1,0 +1,17 @@
+# Anthropic クラウドサンドボックス専用のオーバーライド。
+# 通信が TLS 傍受プロキシ経由になるため、ホストネットワークとプロキシ環境変数を付与する。
+#
+# 使い方:
+#   cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt
+#   docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
+#
+# ※ CA を置けば pip は通る。apt(git/build-essential が必要な場合)は deb.debian.org が
+#   遮断されているため、このサンドボックスでは --build-arg INSTALL_APT=true は使えない。
+services:
+  dev:
+    build:
+      context: .
+      network: host
+      args: [HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy]
+    network_mode: host
+    environment: [HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy]

@@ -1,0 +1,3 @@
+# 社内プロキシ / クラウドサンドボックスの CA を置く場所（*.crt）。
+# 空でも Dockerfile の COPY certs/ が通るよう .gitkeep を置いている。
+# ここに置く CA は .gitignore で除外（proxy-ca.crt 等）。

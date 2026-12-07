@@ -16,14 +16,24 @@ Claude などの MCP クライアントから、Taycan 相手に
 > ⚠️ 非公式。Porsche の API をリバースエンジニアリングした解析に基づく個人利用ツール。
 > 実車のナビに書き込む操作を含むので、送信系は既定 dry-run・明示確認必須にしてある。
 
-## セットアップ
+## セットアップ（Docker）
 
-### 1. 依存のインストール
+このプロジェクトは Docker で動かす（ローカルに venv は作らない）。隣の
+`porsche-connect-api-probe` と同じ流儀で、`make` が通常 PC / Anthropic クラウド
+サンドボックスを自動判別する。
+
+### 1. イメージのビルド
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -e .
+make build
+```
+
+開発コンテナに入って中で作業・テストしたいとき:
+
+```bash
+make up       # 開発コンテナを起動（ソースを /app にマウント）
+make test     # import + stdio ハンドシェイク + ペイロード組立を検証
+make shell    # コンテナ内シェル
 ```
 
 ### 2. ログイン（トークンの用意）
@@ -36,10 +46,12 @@ pip install -e .
 porschecli            # email + password（必要なら CAPTCHA）でログイン
 ```
 
-`porschecli` が書き出したトークンファイルを `porsche.session` として置く。
-探索順は次のとおり（`PORSCHE_SESSION` 環境変数で明示指定も可）:
+`porschecli` が書き出したトークンファイルを、このリポジトリ直下に
+`porsche.session` として置く（`.gitignore` 済み）。コンテナには `/app/porsche.session`
+としてマウントされる。別の場所に置くときは `PORSCHE_SESSION` でフルパス指定。
+探索順:
 
-1. `PORSCHE_SESSION`（環境変数でフルパス指定）
+1. `PORSCHE_SESSION`（環境変数でフルパス指定。Docker 既定は `/app/porsche.session`）
 2. `./porsche.session`
 3. `~/.config/porsche-connect-mcp/porsche.session`
 4. `~/.porsche.session`
@@ -49,20 +61,27 @@ porschecli            # email + password（必要なら CAPTCHA）でログイ�
 
 ### 3. MCP クライアントに登録
 
-Claude Desktop などの MCP 設定（例）:
+MCP サーバは **stdio** で通信するので、クライアントが `docker run -i` でコンテナを
+起動し、stdin/stdout 越しに JSON-RPC をやり取りする。Claude Desktop などの MCP 設定（例）:
 
 ```json
 {
   "mcpServers": {
     "porsche-connect": {
-      "command": "/path/to/porsche-connect-mcp/.venv/bin/porsche-connect-mcp",
-      "env": { "PORSCHE_SESSION": "/path/to/porsche.session" }
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-v", "/absolute/path/to/porsche.session:/app/porsche.session:ro",
+        "porsche-connect-mcp"
+      ]
     }
   }
 }
 ```
 
-`python -m porsche_connect_mcp.server` でも起動できる（stdio トランスポート）。
+- イメージ名 `porsche-connect-mcp` は `make build`（= `docker compose build`）で作られる。
+- セッションファイルはホストのパスを絶対パスでマウントする（`:ro` 読取専用で十分）。
+- デバッグで手動起動するだけなら `make run`（開発コンテナ内で stdio 起動）でもよい。
 
 ## ツール一覧
 
@@ -120,6 +139,12 @@ porsche_connect_mcp/
   route.py       ROUTE_CALCULATE ペイロード組立・応答パース
   guidance.py    GUIDANCE_START ペイロード組立（充電 POI / 最終目的地エントリ）
   geocode.py     外部ジオコーダ（既定 OSM Nominatim）アダプタ
+  selftest.py    オフライン自己検証（make test が実行）
+Dockerfile       イメージ定義（stdio で MCP サーバ起動）
+compose.yaml     開発コンテナ（ソースマウント）
+compose.cloud.yaml  クラウドサンドボックス用オーバーライド
+Makefile         build / up / test / shell などのショートカット
+certs/           社内プロキシ / クラウドの CA 置き場（実体は非コミット）
 ```
 
 ## ライセンス
