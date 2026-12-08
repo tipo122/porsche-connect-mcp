@@ -93,8 +93,10 @@ MCP サーバは **stdio** で通信するので、クライアントが `docker
 
 HTTP モード（`MCP_TRANSPORT=streamable-http`）で Cloud Run に載せる雛形を
 [`deploy/`](deploy/README.md) に用意している。トークンは Secret Manager 経由、
-既定は **IAM 非公開**（実車を操作できるため、認証層なしでは公開しない）。
-iPhone の Claude から Google ログインで使う構成は認証層とセットの次ステップ。
+既定は **IAM 非公開**。`MODE=connector` で **OAuth 2.1（所有者パスフレーズ）付き**で公開し、
+claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モード）から使える。
+各ツールの結果には読み上げ用の短い `speech` が付き、実車への送信は dry-run →
+口頭の了承 → `confirm=true`＋`plan_token` の順でしか行えない。
 
 ## ツール一覧
 
@@ -116,13 +118,16 @@ iPhone の Claude から Google ログインで使う構成は認証層とセッ
 ### `send_route_to_car` の流れ（安全設計）
 
 1. 目的地を解決（`destination_query` を地名/住所でジオコード、または座標を逆ジオコード）。
+   - 座標指定の既定（`auto`）は外部ジオコーダ（Nominatim）優先、失敗時のみ Porsche 充電 POI DB
+     （市区町村は正しいが番地は最寄り充電器のもの）。
    - **最終目的地は住所トークン完備が必須**。座標＋名前だけの生ピンは `GUIDANCE_START` が
      **424 Failed Dependency** を返す（FINDINGS §13.6）。住所解決に失敗したら送信前に止まる。
 2. `ROUTE_CALCULATE` を実行（計算のみ。充電ストップの座標・運用者・出力・UUID を取得）。
    - 充電プランナーの必須パラメータ（`currentChargeInSoC` / `minChargeAt*`）を自動付与。
      無いと **400 `45F01`**（FINDINGS §13.5）。SoC は車両のライブ値を既定で使用。
-3. `GUIDANCE_START` ペイロードを組み立て、**`confirm=false`（既定）なら要約だけ返して送信しない**。
-4. 内容を確認のうえ `confirm=true` で呼ぶと、純正アプリと同順（`ROUTE_CALCULATE`→`GUIDANCE_START`）で
+3. `GUIDANCE_START` ペイロードを組み立て、**`confirm=false`（既定）なら要約（`speech`）と
+   `plan_token` を返すだけで送信しない**。
+4. 内容を確認のうえ `confirm=true`＋`plan_token`（15 分有効、同じ車・同じ目的地のみ）で呼ぶと、純正アプリと同順（`ROUTE_CALCULATE`→`GUIDANCE_START`）で
    実車のナビへ送信。成功応答は `result: "PERFORMED"`。
 
 ## 実車書き込みに関する注意

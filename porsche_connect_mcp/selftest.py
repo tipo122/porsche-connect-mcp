@@ -234,13 +234,182 @@ async def _check_live_findings() -> None:
     assert summ["enabled_commands"] == ["LOCK", "ROUTE_CALCULATE"]
 
 
+_OAUTH_ENV = {
+    "PUBLIC_URL": "https://mcp.example.test",
+    "OAUTH_SIGNING_KEY": "k" * 48,
+    "OWNER_PASSPHRASE": "correct horse battery staple",
+}
+
+
+async def _oauth_flow() -> None:
+    """Full connector flow against the real app (run in a subprocess with _OAUTH_ENV).
+
+    discovery -> 401 challenge -> DCR (redirect allowlist) -> authorize -> owner
+    login (wrong / right passphrase) -> token (PKCE) -> authenticated MCP call ->
+    refresh; plus code reuse, wrong resource and lockout.
+    """
+    import base64
+    import hashlib
+    import secrets
+    from urllib.parse import parse_qs, urlparse
+
+    import httpx
+
+    from .server import _oauth, app
+
+    base = _OAUTH_ENV["PUBLIC_URL"]
+    cb = "https://claude.ai/api/mcp/auth_callback"
+    star = app.streamable_http_app(stateless_http=True, host="0.0.0.0")
+    async with star.router.lifespan_context(star):
+        t = httpx.ASGITransport(app=star)
+        async with httpx.AsyncClient(transport=t, base_url=base) as c:
+            init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "selftest", "version": "0"}}}
+            mcp_headers = {"Accept": "application/json, text/event-stream"}
+
+            # Unauthenticated -> 401 with resource_metadata pointer.
+            r = await c.post("/mcp", json=init, headers=mcp_headers)
+            assert r.status_code == 401, r.status_code
+            assert "/.well-known/oauth-protected-resource/mcp" in r.headers["www-authenticate"], r.headers
+
+            prm = (await c.get("/.well-known/oauth-protected-resource/mcp")).json()
+            assert prm["resource"] == f"{base}/mcp", prm
+            asm = (await c.get("/.well-known/oauth-authorization-server")).json()
+            assert asm["code_challenge_methods_supported"] == ["S256"], asm
+            assert asm["registration_endpoint"] == f"{base}/register", asm
+
+            # DCR: foreign redirect refused, claude.ai callback accepted.
+            reg = {"redirect_uris": ["https://evil.example/cb"], "client_name": "x",
+                   "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]}
+            assert (await c.post("/register", json=reg)).status_code == 400
+            reg["redirect_uris"] = [cb]
+            reg["client_name"] = "Claude"
+            r = await c.post("/register", json=reg)
+            assert r.status_code == 201, r.text
+            client = r.json()
+            cid, csec = client["client_id"], client["client_secret"]
+            assert cid.startswith("c.") and csec
+
+            verifier = secrets.token_urlsafe(48)
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+            q = {"response_type": "code", "client_id": cid, "redirect_uri": cb, "state": "st1",
+                 "code_challenge": challenge, "code_challenge_method": "S256", "resource": f"{base}/mcp"}
+
+            # Wrong resource is refused.
+            r = await c.get("/authorize", params={**q, "resource": "https://other.example/mcp"})
+            assert r.status_code == 302 and "invalid_target" in r.headers["location"], r.headers
+
+            r = await c.get("/authorize", params=q)
+            assert r.status_code == 302, r.text
+            login = urlparse(r.headers["location"])
+            assert login.path == "/oauth/login"
+            req = parse_qs(login.query)["req"][0]
+            page = await c.get("/oauth/login", params={"req": req})
+            assert page.status_code == 200 and "Claude" in page.text
+            assert page.headers["cache-control"] == "no-store"
+
+            bad = await c.post("/oauth/login", data={"req": req, "passphrase": "nope"})
+            assert bad.status_code == 401 and "code=" not in bad.headers.get("location", "")
+            ok = await c.post("/oauth/login", data={"req": req, "passphrase": _OAUTH_ENV["OWNER_PASSPHRASE"]})
+            assert ok.status_code == 302, ok.text
+            loc = urlparse(ok.headers["location"])
+            assert f"{loc.scheme}://{loc.netloc}{loc.path}" == cb
+            params = parse_qs(loc.query)
+            assert params["state"] == ["st1"]
+            code = params["code"][0]
+
+            tok_req = {"grant_type": "authorization_code", "code": code, "redirect_uri": cb,
+                       "code_verifier": "wrong" * 10, "client_id": cid, "client_secret": csec,
+                       "resource": f"{base}/mcp"}
+            assert (await c.post("/token", data=tok_req)).status_code == 400  # bad PKCE
+            tok_req["code_verifier"] = verifier
+            r = await c.post("/token", data=tok_req)
+            assert r.status_code == 200, r.text
+            tok = r.json()
+            assert tok["token_type"].lower() == "bearer" and tok["refresh_token"]
+            assert (await c.post("/token", data=tok_req)).status_code == 400  # code reuse
+
+            # Wrong client secret is refused.
+            assert (await c.post("/token", data={**tok_req, "client_secret": "x"})).status_code == 401
+
+            r = await c.post("/mcp", json=init,
+                             headers={**mcp_headers, "Authorization": f"Bearer {tok['access_token']}"})
+            assert r.status_code == 200, (r.status_code, r.text[:300])
+            assert "porsche-connect" in r.text
+
+            # Forged / tampered access tokens are refused.
+            bad_at = tok["access_token"][:-2] + ("AA" if not tok["access_token"].endswith("AA") else "BB")
+            r = await c.post("/mcp", json=init, headers={**mcp_headers, "Authorization": f"Bearer {bad_at}"})
+            assert r.status_code == 401
+
+            r = await c.post("/token", data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
+                                             "client_id": cid, "client_secret": csec})
+            assert r.status_code == 200 and r.json()["access_token"], r.text
+
+            assert (await c.get("/healthz")).text == "ok"
+
+    # Lockout after repeated failures, even for the right passphrase.
+    for _ in range(5):
+        assert not _oauth.check_passphrase("wrong")
+    assert not _oauth.check_passphrase(_OAUTH_ENV["OWNER_PASSPHRASE"])
+
+
+def _check_oauth_subprocess() -> None:
+    import os
+    import subprocess
+
+    env = {**os.environ, **_OAUTH_ENV, "MCP_TRANSPORT": "streamable-http"}
+    r = subprocess.run([sys.executable, "-m", "porsche_connect_mcp.selftest", "--oauth-flow"],
+                       env=env, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise AssertionError("oauth flow failed:\n" + r.stdout[-3000:] + r.stderr[-3000:])
+
+
+def _check_voice_and_plan_token() -> None:
+    import os
+
+    from . import voice
+    from .server import _check_plan_token, _make_plan_token
+
+    summary = {"length_m": 312400, "travel_time_s": 12300, "arrival_time": "2026-01-02T14:05:00+01:00",
+               "arrival_soc": 12}
+    stops = [{"operator": "OpCo", "name": "Long POI name", "address": {"city": "Town"},
+              "power_kw": 300, "charging_time_s": 1080, "target_soc": 70, "uuid": "u-123",
+              "latitude": 1.5, "longitude": 2.5}]
+    os.environ["SPEECH_LANG"] = "ja"
+    ja = voice.route_speech(summary, stops, destination="City Hall")
+    assert "312 km" in ja and "3時間25分" in ja and "14:05" in ja and "18分" in ja and "70%" in ja, ja
+    assert "u-123" not in ja and "1.5" not in ja
+    os.environ["SPEECH_LANG"] = "en"
+    en = voice.route_speech(summary, [], destination="City Hall")
+    assert "No charging stop" in en and "arriving around 14:05" in en, en
+    os.environ.pop("SPEECH_LANG")
+    assert "55%" in voice.status_speech({"model": "M", "battery_percent": 55, "electric_range_km": 210,
+                                         "connected": True})
+
+    dest = {"latitude": 10.0, "longitude": 20.0}
+    tok = _make_plan_token("VIN1", dest)
+    assert _check_plan_token(tok, "VIN1", dest) is None
+    assert _check_plan_token(None, "VIN1", dest)
+    assert _check_plan_token(tok, "VIN2", dest)
+    assert _check_plan_token(tok, "VIN1", {"latitude": 10.01, "longitude": 20.0})
+    assert _check_plan_token(tok[:-3] + "xyz", "VIN1", dest)
+
+
 def main() -> None:
+    if "--oauth-flow" in sys.argv:
+        asyncio.run(_oauth_flow())
+        print("OAUTH FLOW OK")
+        return
     try:
         names = asyncio.run(_check_tools())
         _check_builders()
         asyncio.run(_check_token_writeback())
         asyncio.run(_check_secret_manager_store())
         asyncio.run(_check_live_findings())
+        _check_voice_and_plan_token()
+        _check_oauth_subprocess()
     except Exception as exc:  # noqa: BLE001
         import traceback
 

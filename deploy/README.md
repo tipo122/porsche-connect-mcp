@@ -1,11 +1,14 @@
-# Cloud Run へのデプロイ（雛形）
+# Cloud Run へのデプロイ
 
-MCP サーバを Cloud Run で HTTP（MCP の streamable-http）として動かすための雛形。
-**現段階は認証を保留し、安全側の「IAM 非公開」で載せる**構成になっている。
+MCP サーバを Cloud Run で HTTP（MCP の streamable-http）として動かす。モードは 2 つ:
+
+| MODE | 公開 | 認証 | 用途 |
+|---|---|---|---|
+| `private`（既定） | IAM 非公開 | Cloud Run IAM | `gcloud run services proxy` 経由で手元の MCP クライアントから |
+| `connector` | URL 公開 | **アプリ層 OAuth 2.1**（DCR + PKCE、所有者パスフレーズ） | claude.ai カスタムコネクタ（Web / iPhone / CarPlay 音声モード） |
 
 > ⚠️ このサーバは `send_route_to_car confirm=true` で**実車のナビに書き込める**。
-> 認証層を入れずに公開 URL（`--allow-unauthenticated`）にすると、URL を知る誰もが
-> 実車を操作できてしまう。公開・Google ログイン対応は次ステップで認証とセットで行う。
+> 公開は必ず `MODE=connector`（OAuth 付き）で行う。OAuth なしで公開する手段は用意していない。
 
 ## 仕組み
 
@@ -89,9 +92,59 @@ Cloud Run の MCP に繋がる。これをローカルの MCP クライアント
 - **コールドスタート**: スケールゼロから起動するので初回応答は数秒かかることがある。
 - 実車への実送信テストは引き続きユーザ承認のうえで行う。
 
-## 次ステップ（保留中）：公開＋Google ログイン
 
-iPhone の Claude からカスタムコネクタとして使うには、公開 HTTPS(443) URL ＋
-OAuth 2.1（DCR / discovery / S256 対応）の認証層が要る。Google ログインを IdP にし、
-**自分のアカウントだけ許可**する。方式（マネージド provider / 自前 OAuth プロキシ /
-Google 直結）は未決定。決まったら `ALLOW_UNAUTH=true` と認証層をセットで導入する。
+## claude.ai カスタムコネクタとして使う（MODE=connector）
+
+### 認証の仕組み
+
+claude.ai のカスタムコネクタは OAuth（Dynamic Client Registration + PKCE S256、
+コールバック `https://claude.ai/api/mcp/auth_callback`）で接続する。サーバは MCP SDK の
+OAuth 認可サーバ機能に、所有者専用のプロバイダ（`porsche_connect_mcp/oauth.py`）を載せている:
+
+- `/mcp` は Bearer トークン必須。無ければ 401 ＋ `WWW-Authenticate: Bearer resource_metadata=...`。
+- `/.well-known/oauth-protected-resource/mcp`・`/.well-known/oauth-authorization-server`・
+  `/register`・`/authorize`・`/token` は SDK が提供。
+- **登録できるリダイレクト先は claude.ai のコールバックだけ**（`OAUTH_ALLOWED_REDIRECT_URIS` で変更可）。
+- `/authorize` は `/oauth/login` に飛ばし、**所有者パスフレーズ**を入れたときだけ認可コードを出す。
+  5 回失敗で 15 分ロック。
+- クライアント登録・認可コード・アクセス/リフレッシュトークンはすべて HMAC 署名付きで
+  サーバ側に状態を持たない（スケールゼロで再起動しても接続が切れない）。
+  アクセストークン 1 時間、リフレッシュトークン 90 日。
+- **全トークンの失効**は署名鍵の作り直し: `ROTATE_KEY=true ./deploy/setup-oauth.sh` → 再デプロイ →
+  claude.ai でコネクタを再接続。個別の失効はできない。
+
+### 手順
+
+```bash
+PROJECT=your-gcp-project ./deploy/setup-secret.sh porsche.cloudrun.session   # Porsche トークン（上記）
+PROJECT=your-gcp-project ./deploy/setup-oauth.sh                             # 署名鍵＋所有者パスフレーズ
+PROJECT=your-gcp-project MODE=connector ./deploy/deploy.sh
+```
+
+最後に表示される `https://<service>-<project-number>.<region>.run.app/mcp` を控える。
+`curl -si <URL>/mcp -X POST | head -5` で 401 と `WWW-Authenticate` が返れば OK。
+
+### claude.ai への登録（Web で 1 回だけ）
+
+1. claude.ai（PC のブラウザ）→ 設定 → **Connectors（コネクタ）** → **カスタムコネクタを追加**。
+2. 名前（例: Porsche）と URL（上の `.../mcp`）を入れる。サインイン方式は OAuth の
+   **自動登録（DCR）**（既定のままでよい）。クライアント ID/シークレットは空。
+3. **接続** → このサーバのログイン画面が開くので**所有者パスフレーズ**を入れて「許可する」。
+4. 接続済みになったら、iPhone の Claude アプリにも同じアカウントで反映される。
+   会話ごとに「＋」→ コネクタで有効になっているか確認。
+
+### 音声モードでの使い方
+
+- 「ミュンヘン中央駅まで、充電込みでルートを見て」→ モデルは
+  `send_route_to_car`（dry-run）を呼び、`speech`（距離・充電込みの所要時間・到着時刻・
+  各充電地点と時間・到着時残量）を読み上げて「送りますか？」と聞く。
+- 「送って」と答えたときだけ `confirm=true`＋dry-run の `plan_token` で実車に送る。
+  `plan_token` が無い・期限切れ（15 分）・目的地が変わった場合はサーバが送信を拒否する。
+- `speech` の言語は `SPEECH_LANG`（既定 ja）。
+
+### 既知の注意点（connector）
+
+- Cloud Run の決定的 URL を `PUBLIC_URL` に使う。カスタムドメインにするなら `PUBLIC_URL=` を指定。
+- 組織ポリシー（ドメイン制限付き共有）で `allUsers` を invoker にできないプロジェクトでは
+  `--allow-unauthenticated` が失敗する。その場合は個人プロジェクトを使う。
+- コールドスタートで初回の接続や呼び出しが数秒遅れることがある（`MIN_INSTANCES=1` で回避、常時課金）。

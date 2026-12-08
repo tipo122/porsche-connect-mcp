@@ -1,57 +1,102 @@
 #!/usr/bin/env bash
 # porsche-connect-mcp を Cloud Run にデプロイする（HTTP / streamable-http）。
 #
-# ★ 既定は「IAM 非公開」(--no-allow-unauthenticated)。
-#   このサービスは実車のナビに書き込める send_route_to_car を持つため、
-#   認証を入れないまま公開 URL にしない。非公開サービスには
-#   `gcloud run services proxy` で認証付きトンネルを張って到達する（README 参照）。
-#   公開 URL（iPhone の Claude からの Google ログイン等）は、認証層を入れる
-#   次ステップで ALLOW_UNAUTH=true + OAuth とセットにして初めて行う。
+# 2 つのモード:
+#   MODE=private（既定）: IAM 非公開。認証は Cloud Run IAM のみ。
+#       `gcloud run services proxy` でトンネルして手元の MCP クライアントから使う。
+#   MODE=connector     : claude.ai カスタムコネクタ用。URL を公開（IAM 認証なし）し、
+#       アプリ層の OAuth 2.1（DCR + PKCE、所有者パスフレーズでログイン）で守る。
+#       先に ./deploy/setup-oauth.sh で oauth-signing-key / owner-passphrase を作ること。
+#       OAuth なしでの公開はしない（サーバも PUBLIC_URL 無しでは OAuth を有効にしない）。
 #
 # 使い方:
-#   PROJECT=my-gcp-project ./deploy/deploy.sh
+#   PROJECT=my-gcp-project ./deploy/deploy.sh                    # private
+#   PROJECT=my-gcp-project MODE=connector ./deploy/deploy.sh     # claude.ai 用
 #
 # 環境変数:
-#   PROJECT       (必須) GCP プロジェクト ID
-#   REGION        (任意) 既定: asia-northeast1
-#   SERVICE       (任意) 既定: porsche-connect-mcp
-#   SECRET        (任意) Secret 名。既定: porsche-session
-#   ALLOW_UNAUTH  (任意) true で公開（--allow-unauthenticated）。既定: false
+#   PROJECT        (必須) GCP プロジェクト ID
+#   MODE           (任意) private | connector。既定: private
+#   REGION         (任意) 既定: asia-northeast1
+#   SERVICE        (任意) 既定: porsche-connect-mcp
+#   SECRET         (任意) Porsche トークンの Secret 名。既定: porsche-session
+#   PUBLIC_URL     (任意) connector 時の公開 URL。既定は Cloud Run の決定的 URL
+#                  https://<SERVICE>-<PROJECT_NUMBER>.<REGION>.run.app
+#   SPEECH_LANG    (任意) 読み上げ要約の言語 ja | en。既定: ja
+#   MIN_INSTANCES  (任意) 既定 0（スケールゼロ）。1 にするとコールドスタート無し（常時課金）
 set -euo pipefail
 
 PROJECT="${PROJECT:?set PROJECT=<gcp-project-id>}"
+MODE="${MODE:-private}"
 REGION="${REGION:-asia-northeast1}"
 SERVICE="${SERVICE:-porsche-connect-mcp}"
 SECRET="${SECRET:-porsche-session}"
-ALLOW_UNAUTH="${ALLOW_UNAUTH:-false}"
+SPEECH_LANG="${SPEECH_LANG:-ja}"
+MIN_INSTANCES="${MIN_INSTANCES:-0}"
 SECRET_RESOURCE="projects/$PROJECT/secrets/$SECRET"
 
-AUTH_FLAG="--no-allow-unauthenticated"
-if [ "$ALLOW_UNAUTH" = "true" ]; then
-  echo "WARNING: 公開デプロイ (--allow-unauthenticated)。認証層が無いと誰でも実車を操作できます。" >&2
-  AUTH_FLAG="--allow-unauthenticated"
+if [ -n "${ALLOW_UNAUTH:-}" ]; then
+  echo "ERROR: ALLOW_UNAUTH は廃止。公開は MODE=connector（OAuth 必須）で行う。" >&2
+  exit 1
 fi
 
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com secretmanager.googleapis.com --project "$PROJECT" >/dev/null
 
-echo "[deploy] $SERVICE -> $REGION (project=$PROJECT, auth=$AUTH_FLAG)"
+ENV_VARS="MCP_TRANSPORT=streamable-http,PORSCHE_SECRET=$SECRET_RESOURCE,SPEECH_LANG=$SPEECH_LANG"
+case "$MODE" in
+  private)
+    AUTH_FLAG="--no-allow-unauthenticated"
+    SECRET_FLAGS=(--clear-secrets)
+    ;;
+  connector)
+    for S in oauth-signing-key owner-passphrase; do
+      if ! gcloud secrets describe "$S" --project "$PROJECT" >/dev/null 2>&1; then
+        echo "ERROR: Secret $S が無い。先に PROJECT=$PROJECT ./deploy/setup-oauth.sh を実行。" >&2
+        exit 1
+      fi
+    done
+    if [ -z "${PUBLIC_URL:-}" ]; then
+      PNUM="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
+      PUBLIC_URL="https://${SERVICE}-${PNUM}.${REGION}.run.app"
+    fi
+    ENV_VARS="$ENV_VARS,PUBLIC_URL=$PUBLIC_URL"
+    AUTH_FLAG="--allow-unauthenticated"
+    # OAuth の鍵とパスフレーズは環境変数として Secret Manager から注入（イメージ・リポに置かない）。
+    SECRET_FLAGS=(--set-secrets "OAUTH_SIGNING_KEY=oauth-signing-key:latest,OWNER_PASSPHRASE=owner-passphrase:latest")
+    ;;
+  *)
+    echo "ERROR: MODE は private か connector" >&2; exit 1 ;;
+esac
+
+echo "[deploy] $SERVICE -> $REGION (project=$PROJECT, mode=$MODE)"
 gcloud run deploy "$SERVICE" \
   --source . \
   --project "$PROJECT" \
   --region "$REGION" \
   --port 8080 \
   --cpu 1 --memory 512Mi \
+  --min-instances "$MIN_INSTANCES" \
   --max-instances 1 \
-  --set-env-vars "MCP_TRANSPORT=streamable-http,PORSCHE_SECRET=$SECRET_RESOURCE" \
-  --clear-secrets \
+  --timeout 300 \
+  --set-env-vars "$ENV_VARS" \
+  "${SECRET_FLAGS[@]}" \
   $AUTH_FLAG
-# トークンはファイルマウントせず、サーバが Secret Manager API で直接読み書きする
+# Porsche トークンはファイルマウントせず、サーバが Secret Manager API で直接読み書きする
 # （更新されたトークンを新バージョンとして書き戻すため）。
 # --max-instances 1: 複数インスタンスが同じリフレッシュトークンで同時に更新しないように。
+#   また OAuth の認可コード使い捨て判定と、ログイン失敗回数のロックもプロセス内で持つ。
 
-echo "[deploy] done. URL:"
-gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \
-  --format='value(status.url)'
-echo "[deploy] MCP endpoint は <URL>/mcp です。"
-echo "[deploy] 非公開のまま使うには: gcloud run services proxy $SERVICE --project $PROJECT --region $REGION --port 8080"
+URL="$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \
+  --format='value(status.url)')"
+echo "[deploy] done. URL: $URL"
+if [ "$MODE" = "connector" ]; then
+  if [ "$URL" != "$PUBLIC_URL" ]; then
+    echo "WARNING: 実際の URL ($URL) と PUBLIC_URL ($PUBLIC_URL) が違う。" >&2
+    echo "         claude.ai には PUBLIC_URL 側を登録するか、PUBLIC_URL=$URL で再デプロイ。" >&2
+  fi
+  echo "[deploy] claude.ai のカスタムコネクタに登録する URL: $PUBLIC_URL/mcp"
+  echo "[deploy] 確認: curl -si $PUBLIC_URL/mcp -X POST | head -5   # 401 + WWW-Authenticate が返れば OK"
+else
+  echo "[deploy] MCP endpoint は <URL>/mcp（IAM 非公開）。"
+  echo "[deploy] 使うには: gcloud run services proxy $SERVICE --project $PROJECT --region $REGION --port 8080"
+fi
