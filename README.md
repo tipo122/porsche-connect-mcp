@@ -142,10 +142,17 @@ See [`deploy/README.md`](deploy/README.md) for the steps.
 | `search_charging` | read | Charging POI search (`perimeter` = around a point / `path` = along a route) |
 | `resolve_destination` | read | Resolves a place name/address ↔ coordinates with an external geocoder and builds the tokens GUIDANCE needs |
 | `send_route_to_car` | **write** | `ROUTE_CALCULATE` → `GUIDANCE_START`. **Dry-run by default**; `confirm=true` actually sends |
+| `vehicle_details` | read | Lock state, open doors/windows/trunks, parking brake, climate (on/off, target and outdoor °C), charging (status, power, target %), tire pressures, dashboard warnings, service due, departure timers (no stored locations) |
+| `set_climate` | **write** | Start/stop climate control: target °C (checked against the car's range) and seat zones. **Sent at once** when the user asks (harmless, reversible) |
+| `set_charging` | **write** | Start/stop immediate charging, or set the charge target (25–100%). **Two steps**: `confirm=false` asks, `confirm=true` + `action_token` sends |
+| `lock_car` | **write** | Lock the car. Two steps. **There is no unlock tool** |
+| `honk_flash` | **write** | Flash the lights (`honk=true` also sounds the horn) to find the car. Two steps |
 
-Every tool carries MCP tool annotations (`title` / `annotations`). The five read tools are `readOnlyHint: true`,
-`destructiveHint: false`; `send_route_to_car` writes to the car's navigation, so it is `readOnlyHint: false`,
-`destructiveHint: true`. Clients can use these to ask for confirmation before sending.
+Every tool carries MCP tool annotations (`title` / `annotations`). The six read tools are `readOnlyHint: true`,
+`destructiveHint: false`. The tools that write to the car are `readOnlyHint: false`; those that need a confirmation step
+(`send_route_to_car`, `set_charging`, `lock_car`, `honk_flash`) are also `destructiveHint: true`. `set_climate` is
+`destructiveHint: false`. Clients can use these to ask for confirmation before sending. A confirmation token is only
+valid for the same car and the same arguments (5 minutes for car controls, 15 for routes).
 
 ### Example requests (what you'd say to Claude)
 
@@ -195,7 +202,8 @@ Never commit the Places API key: it lives in Secret Manager (Cloud Run) or an en
 
 ```
 porsche_connect_mcp/
-  server.py      the MCP server (6 tools)
+  server.py      the MCP server (11 tools)
+  controls.py    vehicle details and car controls (climate, charging, lock, honk): checks and voice text
   session.py     token loading, write-back (file / Secret Manager), connection sharing, VIN masking
   client.py      thin wrappers for /commands POST and POI search (structured errors)
   route.py       ROUTE_CALCULATE payload building and response parsing

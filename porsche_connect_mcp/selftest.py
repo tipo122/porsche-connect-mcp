@@ -7,6 +7,8 @@ Exits non-zero on failure.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
 
 EXPECTED_TOOLS = {
@@ -16,7 +18,19 @@ EXPECTED_TOOLS = {
     "search_charging",
     "resolve_destination",
     "send_route_to_car",
+    "vehicle_details",
+    "set_climate",
+    "set_charging",
+    "lock_car",
+    "honk_flash",
 }
+READ_ONLY_TOOLS = {
+    "list_vehicles", "vehicle_status", "calculate_route", "search_charging",
+    "resolve_destination", "vehicle_details",
+}
+# Writes that need a dry run + explicit yes. set_climate writes too, but is
+# sent at once (harmless, reversible), so it is not marked destructive.
+DESTRUCTIVE_TOOLS = {"send_route_to_car", "set_charging", "lock_car", "honk_flash"}
 
 
 async def _check_tools() -> list[str]:
@@ -32,10 +46,11 @@ async def _check_tools() -> list[str]:
     for t in tools:
         a = t.annotations
         assert t.title and a is not None and a.title, f"{t.name}: missing title/annotations"
-        if t.name == "send_route_to_car":
-            assert a.read_only_hint is False and a.destructive_hint is True, t.name
-        else:
+        if t.name in READ_ONLY_TOOLS:
             assert a.read_only_hint is True and a.destructive_hint is False, t.name
+        else:
+            assert a.read_only_hint is False, t.name
+            assert a.destructive_hint is (t.name in DESTRUCTIVE_TOOLS), t.name
     return sorted(names)
 
 
@@ -464,6 +479,66 @@ async def _check_places() -> None:
         geocode.forward = orig_forward
 
 
+async def _check_controls() -> None:
+    """Car controls: details never leak locations, climate validation, two-step actions."""
+    from . import controls, server
+
+    data = {
+        "LOCK_STATE_VEHICLE": {"isLocked": False},
+        "OPEN_STATE_WINDOW_FRONT_LEFT": {"isOpen": True},
+        "OPEN_STATE_DOOR_FRONT_LEFT": {"isOpen": False},
+        "HVAC_SUMMARY": {"status": "OFF", "targetTemperature": 294.65, "outdoorTemperature": 286.15,
+                         "climateZonesEnabled": {"frontLeft": True, "frontRight": False}},
+        "CHARGING_SUMMARY": {"status": "NOT_PLUGGED", "mode": "DIRECT", "targetSoC": 80},
+        "CHARGING_SETTINGS": {"targetSoc": 80},
+        "INSTRUMENT_CLUSTER_ALERTS": {"infos": [], "warnings": [], "criticals": []},
+        "MAIN_SERVICE_TIME": {"days": 96}, "MAIN_SERVICE_RANGE": {"kilometers": 22048},
+        "DEPARTURES": {"list": [{"id": 1, "isEnabled": False, "triggerDateTime": "2026-01-01T10:00:00",
+                                 "circle": {"location": "SECRET_LAT,SECRET_LON", "radius": 250}}]},
+        "GPS_LOCATION": {"location": "SECRET_LAT,SECRET_LON"},
+    }
+    os.environ["SPEECH_LANG"] = "ja"
+    try:
+        d = controls.details(data)
+        assert "SECRET" not in json.dumps(d), "details leaked a stored location"
+        assert d["locked"] is False and d["open"] == ["左前の窓"], d
+        assert d["climate"]["target_c"] == 21.5 and d["climate"]["outdoor_c"] == 13.0, d
+        sp = controls.details_speech(d)
+        assert "施錠されていません" in sp and "左前の窓" in sp and "警告はありません" in sp, sp
+        assert controls.ask_speech("lock", {}) == "車をロックします。送ってよいですか？"
+    finally:
+        os.environ.pop("SPEECH_LANG")
+
+    cap = {"metadata": {"defaultTemperature": 294.65, "minTemperature": 289.15, "maxTemperature": 302.65,
+                        "climateZonesAvailable": {"frontLeft": True, "frontRight": True,
+                                                  "rearLeft": False, "rearRight": False}}}
+    hvac = data["HVAC_SUMMARY"]
+    plan = controls.climate_plan(cap, hvac, 22, None)
+    assert plan["temperature_c"] == 22.0 and plan["front_left"] and not plan["front_right"], plan
+    assert controls.climate_plan(cap, hvac, None, None)["temperature_c"] == 21.5
+    assert "error" in controls.climate_plan(cap, hvac, 35, None)
+    assert "error" in controls.climate_plan(cap, hvac, 22, ["rear_left"])
+    assert "error" in controls.climate_plan(cap, hvac, 22, ["roof"])
+    both = controls.climate_plan(cap, hvac, 20, ["front_left", "front_right"])
+    assert both["front_right"] and both["target_temperature"] == 293.15, both
+
+    vin = "TESTVIN0000000001"
+    ask = await server.lock_car(vin)
+    assert ask["sent"] is False and ask["action_token"], ask
+    tok = ask["action_token"]
+    assert server._check_action_token(tok, vin, "lock", {}) is None
+    assert server._check_action_token(tok, "OTHERVIN000000001", "lock", {})
+    assert server._check_action_token(tok, vin, "honk_flash", {"honk": True})
+    assert "error" in await server.lock_car(vin, confirm=True)  # no token -> refused, nothing sent
+    ch = await server.set_charging(vin, "set_target", target_percent=80)
+    assert ch["sent"] is False
+    assert server._check_action_token(ch["action_token"], vin, "charge_target", {"target_percent": 90})
+    assert "error" in await server.set_charging(vin, "set_target", target_percent=10)
+    assert "error" in await server.set_charging(vin, "unlock")
+    hf = await server.honk_flash(vin, honk=True)
+    assert hf["sent"] is False and "ホーン" in hf["speech"] or "horn" in hf["speech"], hf
+
+
 def _check_oauth_subprocess() -> None:
     import os
     import subprocess
@@ -518,6 +593,7 @@ def main() -> None:
         asyncio.run(_check_secret_manager_store())
         asyncio.run(_check_live_findings())
         asyncio.run(_check_places())
+        asyncio.run(_check_controls())
         _check_voice_and_plan_token()
         _check_oauth_subprocess()
     except Exception as exc:  # noqa: BLE001

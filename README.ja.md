@@ -148,10 +148,17 @@ claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モー�
 | `search_charging` | 読取 | 充電 POI 検索（`perimeter`＝地点周辺 / `path`＝ルート沿い） |
 | `resolve_destination` | 読取 | 地名/住所↔座標を外部ジオコーダで解決し GUIDANCE 用トークンを生成 |
 | `send_route_to_car` | **書込** | `ROUTE_CALCULATE`→`GUIDANCE_START`。**既定 dry-run**、`confirm=true` で実送信 |
+| `vehicle_details` | 読取 | 施錠、開いているドア/窓/トランク、パーキングブレーキ、エアコン（作動状態・設定温度・外気温）、充電（状態・出力・目標%）、タイヤ空気圧、警告灯、点検時期、出発タイマー（保存地点は返さない） |
+| `set_climate` | **書込** | エアコンの開始/停止。設定温度（車の許容範囲を確認）と座席ゾーン。頼まれたら**即送信**（無害・取り消し可能） |
+| `set_charging` | **書込** | 即時充電の開始/停止、充電目標（25〜100%）の設定。**2 段階**（`confirm=false` で確認 → `confirm=true`＋`action_token` で送信） |
+| `lock_car` | **書込** | 車をロック。2 段階。**解錠ツールは無い** |
+| `honk_flash` | **書込** | ライト点滅（`honk=true` でホーンも）で車を探す。2 段階 |
 
-各ツールには MCP のツール注釈（`title` / `annotations`）を付けてある。読取系 5 つは
-`readOnlyHint: true`・`destructiveHint: false`、`send_route_to_car` は実車のナビへ書き込むため
-`readOnlyHint: false`・`destructiveHint: true`。クライアントはこれを見て、送信前に確認を挟める。
+各ツールには MCP のツール注釈（`title` / `annotations`）を付けてある。読取系 6 つは
+`readOnlyHint: true`・`destructiveHint: false`。車に書き込むツールは `readOnlyHint: false` で、確認ステップが
+必要なもの（`send_route_to_car`・`set_charging`・`lock_car`・`honk_flash`）は `destructiveHint: true`、
+`set_climate` は `destructiveHint: false`。クライアントはこれを見て、送信前に確認を挟める。確認トークンは
+同じ車・同じ引数でのみ有効（車両操作は 5 分、ルートは 15 分）。
 
 ### 使い方の例（Claude への指示イメージ）
 
@@ -199,7 +206,8 @@ VIN はツールの出力で末尾4桁以外をマスクする。ジオコーダ
 
 ```
 porsche_connect_mcp/
-  server.py      MCP サーバ本体（6 ツール）
+  server.py      MCP サーバ本体（11 ツール）
+  controls.py    車両詳細と車両操作（エアコン・充電・ロック・ホーン）の検証と読み上げ文
   session.py     トークン読込・書き戻し(ファイル/Secret Manager)・接続共有・VIN マスク
   client.py      /commands POST・POI 検索の薄いラッパ（エラーを構造化）
   route.py       ROUTE_CALCULATE ペイロード組立・応答パース
