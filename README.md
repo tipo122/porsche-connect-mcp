@@ -1,96 +1,90 @@
 # porsche-connect-mcp
 
-> **⚠️ 免責事項（Disclaimer）**
+**English** | [日本語](README.ja.md)
+
+> **⚠️ Disclaimer**
 >
-> - **非公式ツール**です。Porsche AG およびその関連会社とは**無関係で、提携も承認も受けていません**。
->   「Porsche」「Porsche Connect」「Taycan」などの名称は各権利者の商標で、ここでは対象サービスを
->   説明するためだけに使っています（ロゴ・ブランド表記は使いません）。
-> - **無保証**です（[LICENSE](LICENSE) 参照）。利用は**各自の責任**で、**自分の Porsche アカウント**と
->   **自分でデプロイした環境**だけで使ってください。
-> - このツールは**実車のナビに書き込む操作**（`send_route_to_car`）を含みます。誤送信・走行中の操作・
->   API 仕様変更による誤動作などのリスクを理解したうえで使ってください。
-> - 非公開 API の解析に基づくため、予告なく動かなくなる可能性があります。利用規約への適合は各自で判断してください。
->
-> *English summary: Unofficial project. Not affiliated with, endorsed by, or connected to Porsche AG.
-> Provided "as is" without warranty. Use at your own risk, only with your own Porsche account and
-> your own self-hosted deployment. It can write navigation destinations to a real vehicle.*
+> - This is an **unofficial tool**. It is **not affiliated with, endorsed by, or connected to Porsche AG** or its affiliates.
+>   "Porsche", "Porsche Connect", "Taycan" and similar names are trademarks of their respective owners and are used here
+>   only to describe the service this tool talks to (no logos or brand marks are used).
+> - Provided **"as is", without warranty** (see [LICENSE](LICENSE)). Use it **at your own risk**, only with **your own Porsche account**
+>   and **your own self-hosted deployment**.
+> - The tool includes an operation that **writes to a real vehicle's navigation** (`send_route_to_car`). Use it only if you understand
+>   the risks: sending the wrong route, operating it while driving, or misbehaviour after API changes.
+> - It is based on analysis of a non-public API and may stop working without notice. Whether your use complies with the terms of service is your own call.
 
-Porsche Connect（新 API `api.ppa.porsche.com/app`）の **MCP サーバ**（非公式・個人利用向け）。
-Claude などの MCP クライアントから、自分の車（作者は Taycan で検証）相手に
+An **MCP server** (unofficial, for personal use) for Porsche Connect (the new API at `api.ppa.porsche.com/app`).
+From Claude or any other MCP client, against your own car (the author tested with a Taycan), you can:
 
-- 車両の状態確認（バッテリー・位置・レンジ）
-- EV 充電プラン込みのルート計算（`ROUTE_CALCULATE`）
-- 充電スポット検索
-- 目的地の住所解決（外部ジオコーダ）
-- **ルート＋充電プランを実車のナビへ送信（`GUIDANCE_START`、既定 dry-run）**
+- check the vehicle status (battery, location, range)
+- calculate a route with an EV charging plan (`ROUTE_CALCULATE`)
+- search for charging stations
+- resolve a destination to an address (external geocoder)
+- **send the route and charging plan to the car's navigation (`GUIDANCE_START`, dry-run by default)**
 
-を呼べる。プロトコルは隣の解析レポ
-[`../porsche-connect-api-probe/docs/FINDINGS.md`](../porsche-connect-api-probe/docs/FINDINGS.md)
-で実車相手に解明・検証済み（ROUTE_CALCULATE / GUIDANCE_START / POI 検索 / 住所解決要件 §13.6）。
+The protocol was worked out and verified against a real car in the companion analysis repo
+[porsche-connect-api-probe (docs/FINDINGS.md)](https://github.com/tipo122/porsche-connect-api-probe/blob/main/docs/FINDINGS.md)
+(ROUTE_CALCULATE, GUIDANCE_START, POI search, and the address requirement in §13.6).
 
-実車のナビに書き込む操作を含むので、送信系は既定 dry-run・明示確認必須にしてある。
+Because it writes to a real car's navigation, sending is dry-run by default and needs explicit confirmation.
 
-## 動作実績（作者の実車 Taycan での確認, 2026-12-07）
+## Verified in use (author's Taycan, 2026-12-07)
 
-iPhone / CarPlay の Claude（音声モード）から、**全操作を会話だけで**実行できることを実車で確認済み:
+From the Claude app on iPhone / CarPlay (voice mode), **every operation works through conversation alone**, confirmed with the real car:
 
-- 車両状態の読み取り（バッテリー・レンジ・位置）
-- 目的地の住所解決 → 実車ナビへの送信 → 送った目的地への**実際のナビゲーション**
-- 会話での目的地リファインも動作（例: ある目的地の住所を送ったあと「駐車場の方がいい」と言うだけで、駐車場の住所を用意して再送 → そのまま実ナビ）
-- **CarPlay の画面からの実使用**も問題なく確認
+- reading the vehicle status (battery, range, location)
+- resolving a destination's address → sending it to the car's navigation → **actually navigating** to it
+- refining the destination in conversation (for example, after sending an address, just saying "the parking garage would be better" makes it resolve the garage's address and resend it, and the car navigates there)
+- **real use from the CarPlay screen**
 
-未確認は、長距離ルートで**充電ストップが PCM に経由地として明示表示されるか**の一点のみ。
+The only thing not yet confirmed is whether, on a long route, **the charging stops show up on the PCM as explicit waypoints**.
 
-## セットアップ（Docker）
+## Setup (Docker)
 
-このプロジェクトは Docker で動かす（ローカルに venv は作らない）。隣の
-`porsche-connect-api-probe` と同じ流儀で、`make` が通常 PC / Anthropic クラウド
-サンドボックスを自動判別する。
+This project runs in Docker (no local venv). It follows the same conventions as the companion
+`porsche-connect-api-probe` repo: `make` detects a normal PC or an Anthropic cloud sandbox automatically.
 
-### 1. イメージのビルド
+### 1. Build the image
 
 ```bash
 make build
 ```
 
-開発コンテナに入って中で作業・テストしたいとき:
+To work and test inside the dev container:
 
 ```bash
-make up       # 開発コンテナを起動（ソースを /app にマウント）
-make test     # import + stdio ハンドシェイク + ペイロード組立を検証
-make shell    # コンテナ内シェル
+make up       # start the dev container (source mounted at /app)
+make test     # check imports, the stdio handshake and payload building
+make shell    # shell inside the container
 ```
 
-### 2. ログイン（トークンの用意）
+### 2. Log in (prepare the token)
 
-このサーバは **パスワード・S-PIN・CAPTCHA を一切扱わない**。ログインは
-`pyporscheconnectapi` 付属の `porschecli` で一度だけ行い、生成される
-セッションファイル（OAuth トークン）を読むだけ。
+This server **never handles passwords, S-PINs or CAPTCHAs**. Log in once with `porschecli`, which ships with
+`pyporscheconnectapi`; the server only reads the session file (OAuth tokens) it writes.
 
 ```bash
-porschecli            # email + password（必要なら CAPTCHA）でログイン
+porschecli            # log in with email + password (and a CAPTCHA if asked)
 ```
 
-`porschecli` が書き出したトークンファイルを、このリポジトリ直下に
-`porsche.session` として置く（`.gitignore` 済み）。コンテナには `/app/porsche.session`
-としてマウントされる。別の場所に置くときは `PORSCHE_SESSION` でフルパス指定。
-探索順:
+Put the token file written by `porschecli` at the repository root as `porsche.session` (it is in `.gitignore`).
+It is mounted into the container as `/app/porsche.session`. To keep it elsewhere, set the full path in `PORSCHE_SESSION`.
+Lookup order:
 
-1. `PORSCHE_SESSION`（環境変数でフルパス指定。Docker 既定は `/app/porsche.session`）
+1. `PORSCHE_SESSION` (full path from the environment; the Docker default is `/app/porsche.session`)
 2. `./porsche.session`
 3. `~/.config/porsche-connect-mcp/porsche.session`
 4. `~/.porsche.session`
 
-> `porsche.session` にはアクセストークンが入る。`.gitignore` 済みで、**絶対にコミットしない**。
-> アクセストークンは期限切れ時にライブラリが自動リフレッシュし、**更新されたトークンは
-> サーバが同じファイルに書き戻す**（`porschecli` と同じ挙動。リフレッシュトークンが
-> ローテーションされても次回起動時に最新を使える）。そのためファイルは**書き込み可能**で
-> マウントすること。同じファイルを `porschecli` と共有してよいが、同時には使わない。
+> `porsche.session` holds access tokens. It is in `.gitignore`; **never commit it**.
+> When the access token expires the library refreshes it, and **the server writes the refreshed tokens back to the same file**
+> (the same behaviour as `porschecli`, so the latest refresh token is used next time even though refresh tokens rotate).
+> Mount the file **writable** for that reason. You may share the file with `porschecli`, but don't use both at the same time.
 
-### 3. MCP クライアントに登録
+### 3. Register it with your MCP client
 
-MCP サーバは **stdio** で通信するので、クライアントが `docker run -i` でコンテナを
-起動し、stdin/stdout 越しに JSON-RPC をやり取りする。Claude Desktop などの MCP 設定（例）:
+The server talks **stdio**: the client starts the container with `docker run -i` and exchanges JSON-RPC over stdin/stdout.
+Example MCP configuration (Claude Desktop and similar):
 
 ```json
 {
@@ -108,109 +102,108 @@ MCP サーバは **stdio** で通信するので、クライアントが `docker
 }
 ```
 
-- イメージ名 `porsche-connect-mcp` は `make build`（= `docker compose build`）で作られる。
-- トークンファイルを置いた**ディレクトリ**を絶対パスで、**読み書き可能**でマウントする
-  （`:ro` にしない）。ディレクトリごとマウントすると書き戻しが原子的（一時ファイル→置換）に
-  なる。ファイル単体のマウントでも動くが、その場合は上書き保存になる。
-- デバッグで手動起動するだけなら `make run`（開発コンテナ内で stdio 起動）でもよい。
+- The `porsche-connect-mcp` image is built by `make build` (= `docker compose build`).
+- Mount the **directory** holding the token file by absolute path, **read-write** (not `:ro`). Mounting the directory makes the
+  write-back atomic (temp file, then rename). Mounting the file alone also works, but then the file is overwritten in place.
+- For manual debugging, `make run` (stdio start inside the dev container) is enough.
 
-### 4. Cloud Run で動かす（任意）
+### 4. Run it on Cloud Run (optional)
 
-HTTP モード（`MCP_TRANSPORT=streamable-http`）で Cloud Run に載せる雛形を
-[`deploy/`](deploy/README.md) に用意している。トークンは Secret Manager 経由、
-既定は **IAM 非公開**。`MODE=connector` で **OAuth 2.1（所有者パスフレーズ）付き**で公開し、
-claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モード）から使える。
-各ツールの結果には読み上げ用の短い `speech` が付き、実車への送信は dry-run →
-口頭の了承 → `confirm=true`＋`plan_token` の順でしか行えない。
+[`deploy/`](deploy/README.md) has a template that runs the server on Cloud Run in HTTP mode (`MCP_TRANSPORT=streamable-http`).
+Tokens go through Secret Manager, and by default the service is **IAM-private**. With `MODE=connector` it is exposed
+**with OAuth 2.1 (owner passphrase)** and can be used as a claude.ai custom connector (web, iPhone, and CarPlay voice mode).
+Each tool result carries a short `speech` field for reading aloud, and sending to the car only happens in this order:
+dry-run → spoken approval → `confirm=true` with the `plan_token`.
 
-## 自分でホストする（self-host が前提）
+## Self-hosting is assumed
 
-このリポジトリは**コードだけ**を公開している。共有のサーバやインスタンスは提供していない。
-使う人はそれぞれ、次をすべて**自分のもの**で用意してデプロイする:
+This repository publishes **code only**. No shared server or instance is provided.
+Everyone deploys with **their own**:
 
-- **自分の GCP プロジェクト**（Cloud Run・Secret Manager の費用も自分持ち）
-- **自分の Porsche アカウント**（`porschecli` で自分でログインして得たトークン）
-- **自分の `OWNER_PASSPHRASE`**（`MODE=connector` の所有者パスフレーズ。長くランダムなものを）
+- **GCP project** (you pay for Cloud Run and Secret Manager)
+- **Porsche account** (a token you obtained by logging in with `porschecli` yourself)
+- **`OWNER_PASSPHRASE`** (the owner passphrase for `MODE=connector`; make it long and random)
 
-> **🚫 自分の Cloud Run の URL やパスフレーズを他人に共有しないこと。**
-> URL＋パスフレーズを渡すのは、**自分の車のナビ操作と位置情報を他人に渡すのと同じ**。
-> 作者が動かしているインスタンスの URL・パスフレーズも公開しないし、共有もしない。
-> issue・スクリーンショット・ログに貼るときも、URL・プロジェクト ID・VIN・位置情報は伏せること。
+> **🚫 Never share your Cloud Run URL or passphrase.**
+> Handing someone the URL and passphrase **is the same as handing them control of your car's navigation and your location**.
+> The author does not publish or share the URL or passphrase of their own instance either.
+> When posting issues, screenshots or logs, hide URLs, project IDs, VINs and locations.
 
-手順は [`deploy/README.md`](deploy/README.md) を参照。
+See [`deploy/README.md`](deploy/README.md) for the steps.
 
-## ツール一覧
+## Tools
 
-| ツール | 種別 | 説明 |
+| Tool | Kind | Description |
 |---|---|---|
-| `list_vehicles` | 読取 | アカウントの車両一覧（VIN はマスク表示） |
-| `vehicle_status` | 読取 | バッテリー残量・位置・レンジ・capability |
-| `calculate_route` | 読取 | `ROUTE_CALCULATE`。ルート＋充電ストップを計算（車には送らない） |
-| `search_charging` | 読取 | 充電 POI 検索（`perimeter`＝地点周辺 / `path`＝ルート沿い） |
-| `resolve_destination` | 読取 | 地名/住所↔座標を外部ジオコーダで解決し GUIDANCE 用トークンを生成 |
-| `send_route_to_car` | **書込** | `ROUTE_CALCULATE`→`GUIDANCE_START`。**既定 dry-run**、`confirm=true` で実送信 |
+| `list_vehicles` | read | Vehicles on the account (VINs masked) |
+| `vehicle_status` | read | Battery level, location, range, capabilities |
+| `calculate_route` | read | `ROUTE_CALCULATE`: route plus charging stops (nothing is sent to the car) |
+| `search_charging` | read | Charging POI search (`perimeter` = around a point / `path` = along a route) |
+| `resolve_destination` | read | Resolves a place name/address ↔ coordinates with an external geocoder and builds the tokens GUIDANCE needs |
+| `send_route_to_car` | **write** | `ROUTE_CALCULATE` → `GUIDANCE_START`. **Dry-run by default**; `confirm=true` actually sends |
 
-各ツールには MCP のツール注釈（`title` / `annotations`）を付けてある。読取系 5 つは
-`readOnlyHint: true`・`destructiveHint: false`、`send_route_to_car` は実車のナビへ書き込むため
-`readOnlyHint: false`・`destructiveHint: true`。クライアントはこれを見て、送信前に確認を挟める。
+Every tool carries MCP tool annotations (`title` / `annotations`). The five read tools are `readOnlyHint: true`,
+`destructiveHint: false`; `send_route_to_car` writes to the car's navigation, so it is `readOnlyHint: false`,
+`destructiveHint: true`. Clients can use these to ask for confirmation before sending.
 
-### 使い方の例（Claude への指示イメージ）
+### Example requests (what you'd say to Claude)
 
-- 「今の充電残量とどこにいるか教えて」→ `vehicle_status`
-- 「自宅からミュンヘン中心部までのルートと充電計画を出して」→ `calculate_route`
-- 「そのルートを車に送って」→ `send_route_to_car`（まず dry-run → 内容確認 → `confirm=true`）
+- "How much charge do I have and where is the car?" → `vehicle_status`
+- "Plan a route with charging from home to central Munich" → `calculate_route`
+- "Send that route to the car" → `send_route_to_car` (dry-run first → review → `confirm=true`)
 
-### `send_route_to_car` の流れ（安全設計）
+### How `send_route_to_car` works (safety design)
 
-1. 目的地を解決（`destination_query` を地名/住所でジオコード、または座標を逆ジオコード）。
-   - 座標指定の既定（`auto`）は外部ジオコーダ（Nominatim）優先、失敗時のみ Porsche 充電 POI DB
-     （市区町村は正しいが番地は最寄り充電器のもの）。
-   - **最終目的地は住所トークン完備が必須**。座標＋名前だけの生ピンは `GUIDANCE_START` が
-     **424 Failed Dependency** を返す（FINDINGS §13.6）。住所解決に失敗したら送信前に止まる。
-2. `ROUTE_CALCULATE` を実行（計算のみ。充電ストップの座標・運用者・出力・UUID を取得）。
-   - 充電プランナーの必須パラメータ（`currentChargeInSoC` / `minChargeAt*`）を自動付与。
-     無いと **400 `45F01`**（FINDINGS §13.5）。SoC は車両のライブ値を既定で使用。
-3. `GUIDANCE_START` ペイロードを組み立て、**`confirm=false`（既定）なら要約（`speech`）と
-   `plan_token` を返すだけで送信しない**。
-4. 内容を確認のうえ `confirm=true`＋`plan_token`（15 分有効、同じ車・同じ目的地のみ）で呼ぶと、純正アプリと同順（`ROUTE_CALCULATE`→`GUIDANCE_START`）で
-   実車のナビへ送信。成功応答は `result: "PERFORMED"`。
+1. Resolve the destination (geocode a place name/address in `destination_query`, or reverse-geocode coordinates).
+   - For coordinates, the default (`auto`) prefers the external geocoder (Nominatim) and only falls back to the Porsche charging-POI
+     database on failure (the municipality is right, but the street number is the nearest charger's).
+   - **The final destination must have complete address tokens.** A bare pin with only coordinates and a name makes
+     `GUIDANCE_START` return **424 Failed Dependency** (FINDINGS §13.6). If address resolution fails, it stops before sending.
+2. Run `ROUTE_CALCULATE` (calculation only; it returns the charging stops' coordinates, operators, power and UUIDs).
+   - The charging planner's required parameters (`currentChargeInSoC` / `minChargeAt*`) are added automatically.
+     Without them you get **400 `45F01`** (FINDINGS §13.5). The car's live SoC is used by default.
+3. Build the `GUIDANCE_START` payload. **With `confirm=false` (the default) it only returns a summary (`speech`) and a
+   `plan_token`, and sends nothing.**
+4. After reviewing, call again with `confirm=true` and the `plan_token` (valid 15 minutes, same car and destination only).
+   It then sends to the car in the same order as the official app (`ROUTE_CALCULATE` → `GUIDANCE_START`).
+   A successful response is `result: "PERFORMED"`.
 
-## 実車書き込みに関する注意
+## About writing to the real car
 
-- `send_route_to_car` の `confirm=true` は **本物の車のナビに経由地・目的地を書き込む**。
-  走行中・他人が運転中などの状況に注意。送信前に必ず dry-run の要約を確認すること。
-- 送信できるのは目的地・充電経由地・回避/充電の制約まで。任意の消費量・充電時間を車に
-  強制する口は無い（充電量/時間は車/プランナー側が計算）。
+- `send_route_to_car` with `confirm=true` **writes waypoints and the destination to a real car's navigation**.
+  Be careful when the car is moving or someone else is driving. Always review the dry-run summary before sending.
+- You can send the destination, charging waypoints and avoid/charging constraints, nothing more. There is no way to force
+  arbitrary consumption figures or charging times on the car (the car/planner calculates those).
 
-## プライバシー / コミット禁止物
+## Privacy / never commit
 
-このリポジトリは public。以下は `.gitignore` 済みで**絶対にコミットしない**:
+This repository is public. The following are in `.gitignore` and must **never be committed**:
 
-- `porsche.session`（OAuth トークン）
-- 実 VIN・実 GPS 座標・実 POI 名を含むダンプ（`.guidance*.json` / `.routecalc*.json` 等）
+- `porsche.session` (OAuth tokens)
+- dumps containing real VINs, real GPS coordinates or real POI names (`.guidance*.json`, `.routecalc*.json`, etc.)
 
-VIN はツールの出力で末尾4桁以外をマスクする。ジオコーダ（Nominatim）へのリクエストには
-個人情報を載せない（User-Agent は汎用名）。
+Tool output masks all but the last four characters of the VIN. Requests to the geocoder (Nominatim) carry no personal
+information (the User-Agent is a generic name).
 
-## 構成
+## Layout
 
 ```
 porsche_connect_mcp/
-  server.py      MCP サーバ本体（6 ツール）
-  session.py     トークン読込・書き戻し(ファイル/Secret Manager)・接続共有・VIN マスク
-  client.py      /commands POST・POI 検索の薄いラッパ（エラーを構造化）
-  route.py       ROUTE_CALCULATE ペイロード組立・応答パース
-  guidance.py    GUIDANCE_START ペイロード組立（充電 POI / 最終目的地エントリ）
-  geocode.py     外部ジオコーダ（既定 OSM Nominatim）アダプタ
-  selftest.py    オフライン自己検証（make test が実行）
-Dockerfile       イメージ定義（stdio で MCP サーバ起動）
-compose.yaml     開発コンテナ（ソースマウント）
-compose.cloud.yaml  クラウドサンドボックス用オーバーライド
-Makefile         build / up / test / shell などのショートカット
-certs/           社内プロキシ / クラウドの CA 置き場（実体は非コミット）
+  server.py      the MCP server (6 tools)
+  session.py     token loading, write-back (file / Secret Manager), connection sharing, VIN masking
+  client.py      thin wrappers for /commands POST and POI search (structured errors)
+  route.py       ROUTE_CALCULATE payload building and response parsing
+  guidance.py    GUIDANCE_START payload building (charging POI / final destination entries)
+  geocode.py     external geocoder adapter (OSM Nominatim by default)
+  selftest.py    offline self-check (run by make test)
+Dockerfile       image definition (starts the MCP server on stdio)
+compose.yaml     dev container (source mounted)
+compose.cloud.yaml  override for the cloud sandbox
+Makefile         shortcuts: build / up / test / shell and more
+certs/           CA certificates for corporate proxies / the cloud (contents not committed)
 ```
 
-## ライセンス
+## License
 
-MIT（[LICENSE](LICENSE)）。Copyright (c) 2026 Akihiro Nishiyama。
-ライセンスは作者の判断で今後変更することがある（変更前に配布されたコピーには、そのときのライセンスが適用される）。
+MIT ([LICENSE](LICENSE)). Copyright (c) 2026 Akihiro Nishiyama.
+The author may change the license in the future (copies distributed before a change remain under the license that applied then).
