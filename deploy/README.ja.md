@@ -120,8 +120,14 @@ OAuth 認可サーバ機能に、所有者専用のプロバイダ（`porsche_co
 ```bash
 PROJECT=your-gcp-project ./deploy/setup-secret.sh porsche.cloudrun.session   # Porsche トークン（上記）
 PROJECT=your-gcp-project ./deploy/setup-oauth.sh                             # 署名鍵＋所有者パスフレーズ
+PROJECT=your-gcp-project ./deploy/setup-places.sh                            # 任意: Google Places キー
 PROJECT=your-gcp-project MODE=connector ./deploy/deploy.sh
 ```
+
+`setup-places.sh` は任意。自分のプロジェクトで Places API（New）を有効にし、Places 専用に制限した
+API キーを作って Secret Manager の `google-places-key` に保存する。この Secret があれば `deploy.sh` が
+`GOOGLE_PLACES_API_KEY` として注入し、地名検索が公式アプリと同じ Google Places になる（宿の正式名や
+日本の番地まで取れる）。Places は無料枠を超えると従量課金。無ければ OpenStreetMap で動く。
 
 新しいプロジェクトでは Compute default SA がまだ無く、Secret の権限付与やビルドが失敗する。
 専用の実行 SA を作り、3 つのスクリプトに同じ `RUNTIME_SA` を渡すのが確実（ビルドには Compute API を

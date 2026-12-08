@@ -114,8 +114,15 @@ MCP SDK's OAuth authorization-server support:
 ```bash
 PROJECT=your-gcp-project ./deploy/setup-secret.sh porsche.cloudrun.session   # Porsche token (above)
 PROJECT=your-gcp-project ./deploy/setup-oauth.sh                             # signing key + owner passphrase
+PROJECT=your-gcp-project ./deploy/setup-places.sh                            # optional: Google Places key
 PROJECT=your-gcp-project MODE=connector ./deploy/deploy.sh
 ```
+
+`setup-places.sh` is optional. It enables Places API (New) in your project, creates an API key restricted to
+it, and stores the key in Secret Manager as `google-places-key`; `deploy.sh` injects it as `GOOGLE_PLACES_API_KEY`
+when that secret exists. Place names are then looked up with Google Places, like the official app (real hotel
+names, Japanese block addresses). Places is billed per request beyond Google's free tier. Without it, the server
+uses OpenStreetMap.
 
 A new project has no Compute default SA yet, so the Secret grants and the build fail. The reliable route is a dedicated runtime SA,
 passing the same `RUNTIME_SA` to all three scripts (enable the Compute API so the default SA exists for the build):

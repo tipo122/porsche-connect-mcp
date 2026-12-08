@@ -364,6 +364,106 @@ async def _oauth_flow() -> None:
     assert not _oauth.check_passphrase(_OAUTH_ENV["OWNER_PASSPHRASE"])
 
 
+async def _check_places() -> None:
+    """Google Places adapter: address mapping (JP/DE), mocked search, resolver fallback."""
+    import json
+    import os
+
+    import httpx
+
+    from . import geocode, guidance, places, server
+
+    def comp(types, long, short=None):
+        return {"types": types, "longText": long, "shortText": short or long}
+
+    jp = places.address_tokens([
+        comp(["premise"], "１"), comp(["sublocality_level_4", "sublocality"], "４"),
+        comp(["sublocality_level_2", "sublocality"], "紀尾井町"),
+        comp(["locality", "political"], "千代田区"),
+        comp(["administrative_area_level_1", "political"], "東京都"),
+        comp(["country", "political"], "日本", "JP"), comp(["postal_code"], "102-8578"),
+    ])
+    assert jp["street"] == "紀尾井町" and jp["houseNumber"] == "4-1", jp
+    assert jp["city"] == "千代田区" and jp["countryCode"] == "JP" and jp["postCode"] == "102-8578", jp
+    chome = places.address_tokens([
+        comp(["premise"], "９"), comp(["sublocality_level_3", "sublocality"], "１丁目"),
+        comp(["sublocality_level_2", "sublocality"], "丸の内"),
+        comp(["locality", "political"], "千代田区"), comp(["country", "political"], "日本", "JP"),
+    ])
+    assert chome["street"] == "丸の内1丁目" and chome["houseNumber"] == "9", chome
+    de = places.address_tokens([
+        comp(["street_number"], "2-6"), comp(["route"], "Promenadeplatz", "Promenadepl."),
+        comp(["locality", "political"], "München"),
+        comp(["administrative_area_level_1", "political"], "Bayern", "BY"),
+        comp(["country", "political"], "Germany", "DE"), comp(["postal_code"], "80333"),
+    ])
+    assert de["street"] == "Promenadeplatz" and de["houseNumber"] == "2-6" and de["countryCode"] == "DE", de
+
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["key"] = req.headers.get("X-Goog-Api-Key")
+        seen["body"] = json.loads(req.content)
+        return httpx.Response(200, json={"places": [{
+            "id": "x", "displayName": {"text": "Test Hotel"}, "formattedAddress": "addr",
+            "location": {"latitude": 35.68, "longitude": 139.73}, "types": ["lodging"],
+            "addressComponents": [
+                comp(["sublocality_level_2", "sublocality"], "紀尾井町"),
+                comp(["sublocality_level_4", "sublocality"], "4"), comp(["premise"], "1"),
+                comp(["locality", "political"], "千代田区"),
+                comp(["administrative_area_level_1", "political"], "東京都"),
+                comp(["country", "political"], "日本", "JP"), comp(["postal_code"], "102-8578"),
+            ],
+        }]})
+
+    os.environ["GOOGLE_PLACES_API_KEY"] = "test-key"
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            rows = await places.search("Test Hotel 東京", bias=(35.0, 139.0), client=c)
+        assert seen["key"] == "test-key" and seen["body"]["textQuery"] == "Test Hotel 東京", seen
+        assert seen["body"]["locationBias"]["circle"]["center"]["latitude"] == 35.0, seen
+        r = rows[0]
+        assert r["source"] == "google_places" and r["tokens"]["name"] == "Test Hotel", r
+        assert guidance.is_address_resolved(r), r
+
+        # Resolver: Places first; on failure fall back to Nominatim with a warning.
+        orig_search, orig_forward = places.search, geocode.forward
+
+        async def fake_places(query, **kw):
+            return rows
+
+        async def broken_places(query, **kw):
+            raise RuntimeError("Places HTTP 403")
+
+        async def fake_forward(query, limit=1):
+            return [{"latitude": 1.0, "longitude": 2.0, "tokens": {"name": query}, "source": "nominatim"}]
+
+        try:
+            places.search, geocode.forward = fake_places, fake_forward
+            got = await server._resolve(None, query="hotel")
+            assert got["source"] == "google_places", got
+            got = await server._resolve(None, query="hotel", method="nominatim")
+            assert got["source"] == "nominatim", got
+            places.search = broken_places
+            got = await server._resolve(None, query="hotel")
+            assert got["source"] == "nominatim" and "403" in got["warning"], got
+            got = await server._resolve(None, query="hotel", method="google")
+            assert "error" in got, got
+        finally:
+            places.search, geocode.forward = orig_search, orig_forward
+    finally:
+        os.environ.pop("GOOGLE_PLACES_API_KEY", None)
+    async def no_key_forward(query, limit=1):
+        return [{"latitude": 1.0, "longitude": 2.0, "tokens": {"name": query}, "source": "nominatim"}]
+    orig_forward = geocode.forward
+    try:
+        geocode.forward = no_key_forward
+        got = await server._resolve(None, query="hotel")
+        assert got["source"] == "nominatim", got  # no key -> OpenStreetMap
+    finally:
+        geocode.forward = orig_forward
+
+
 def _check_oauth_subprocess() -> None:
     import os
     import subprocess
@@ -417,6 +517,7 @@ def main() -> None:
         asyncio.run(_check_token_writeback())
         asyncio.run(_check_secret_manager_store())
         asyncio.run(_check_live_findings())
+        asyncio.run(_check_places())
         _check_voice_and_plan_token()
         _check_oauth_subprocess()
     except Exception as exc:  # noqa: BLE001

@@ -162,6 +162,10 @@ claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モー�
 ### `send_route_to_car` の流れ（安全設計）
 
 1. 目的地を解決（`destination_query` を地名/住所でジオコード、または座標を逆ジオコード）。
+   - 地名指定の既定（`auto`）は、サーバに自分の Places API キー（`GOOGLE_PLACES_API_KEY`、
+     `deploy/setup-places.sh` で作成）があれば **Google Places**（公式アプリと同じ提供元）で検索する。
+     宿などの正式名と、日本の番地を含む完全な住所が取れる。キーが無い・失敗したときは
+     OpenStreetMap Nominatim にフォールバック。
    - 座標指定の既定（`auto`）は外部ジオコーダ（Nominatim）優先、失敗時のみ Porsche 充電 POI DB
      （市区町村は正しいが番地は最寄り充電器のもの）。
    - **最終目的地は住所トークン完備が必須**。座標＋名前だけの生ピンは `GUIDANCE_START` が
@@ -200,7 +204,8 @@ porsche_connect_mcp/
   client.py      /commands POST・POI 検索の薄いラッパ（エラーを構造化）
   route.py       ROUTE_CALCULATE ペイロード組立・応答パース
   guidance.py    GUIDANCE_START ペイロード組立（充電 POI / 最終目的地エントリ）
-  geocode.py     外部ジオコーダ（既定 OSM Nominatim）アダプタ
+  places.py      Google Places（New）テキスト検索アダプタ（任意・自分のキー）
+  geocode.py     OpenStreetMap Nominatim アダプタ（フォールバック・逆ジオコード）
   selftest.py    オフライン自己検証（make test が実行）
 Dockerfile       イメージ定義（stdio で MCP サーバ起動）
 compose.yaml     開発コンテナ（ソースマウント）

@@ -23,6 +23,10 @@
 #                  https://<SERVICE>-<PROJECT_NUMBER>.<REGION>.run.app
 #   SPEECH_LANG    (任意) 読み上げ要約の言語 ja | en。既定: ja
 #   MIN_INSTANCES  (任意) 既定 0（スケールゼロ）。1 にするとコールドスタート無し（常時課金）
+#   PLACES_SECRET  (任意) Google Places API キーの Secret 名。既定: google-places-key
+#                  存在すれば GOOGLE_PLACES_API_KEY として注入（目的地の地名検索を
+#                  公式アプリと同じ Google Places で行う）。無ければ OpenStreetMap。
+#                  作成は ./deploy/setup-places.sh
 #   RUNTIME_SA     (任意) Cloud Run の実行 SA（setup-*.sh と同じものを指定）。
 #                  未指定なら Compute default SA（新しいプロジェクトでは存在しないことがある）
 set -euo pipefail
@@ -34,6 +38,7 @@ SERVICE="${SERVICE:-porsche-connect-mcp}"
 SECRET="${SECRET:-porsche-session}"
 SPEECH_LANG="${SPEECH_LANG:-ja}"
 MIN_INSTANCES="${MIN_INSTANCES:-0}"
+PLACES_SECRET="${PLACES_SECRET:-google-places-key}"
 SECRET_RESOURCE="projects/$PROJECT/secrets/$SECRET"
 
 if [ -n "${ALLOW_UNAUTH:-}" ]; then
@@ -48,7 +53,7 @@ ENV_VARS="MCP_TRANSPORT=streamable-http,PORSCHE_SECRET=$SECRET_RESOURCE,SPEECH_L
 case "$MODE" in
   private)
     AUTH_FLAG="--no-allow-unauthenticated"
-    SECRET_FLAGS=(--clear-secrets)
+    SECRET_LIST=""
     ;;
   connector)
     for S in oauth-signing-key owner-passphrase; do
@@ -64,11 +69,24 @@ case "$MODE" in
     ENV_VARS="$ENV_VARS,PUBLIC_URL=$PUBLIC_URL"
     AUTH_FLAG="--allow-unauthenticated"
     # OAuth の鍵とパスフレーズは環境変数として Secret Manager から注入（イメージ・リポに置かない）。
-    SECRET_FLAGS=(--set-secrets "OAUTH_SIGNING_KEY=oauth-signing-key:latest,OWNER_PASSPHRASE=owner-passphrase:latest")
+    SECRET_LIST="OAUTH_SIGNING_KEY=oauth-signing-key:latest,OWNER_PASSPHRASE=owner-passphrase:latest"
     ;;
   *)
     echo "ERROR: MODE は private か connector" >&2; exit 1 ;;
 esac
+
+# Google Places キー（任意）。Secret があれば注入、無ければ OpenStreetMap だけで動く。
+if gcloud secrets describe "$PLACES_SECRET" --project "$PROJECT" >/dev/null 2>&1; then
+  SECRET_LIST="${SECRET_LIST:+$SECRET_LIST,}GOOGLE_PLACES_API_KEY=$PLACES_SECRET:latest"
+  echo "[deploy] Google Places: 有効（Secret $PLACES_SECRET）"
+else
+  echo "[deploy] Google Places: 無効（Secret $PLACES_SECRET なし。地名検索は OpenStreetMap）"
+fi
+if [ -n "$SECRET_LIST" ]; then
+  SECRET_FLAGS=(--set-secrets "$SECRET_LIST")
+else
+  SECRET_FLAGS=(--clear-secrets)
+fi
 
 echo "[deploy] $SERVICE -> $REGION (project=$PROJECT, mode=$MODE)"
 gcloud run deploy "$SERVICE" \

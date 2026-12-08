@@ -156,6 +156,10 @@ Every tool carries MCP tool annotations (`title` / `annotations`). The five read
 ### How `send_route_to_car` works (safety design)
 
 1. Resolve the destination (geocode a place name/address in `destination_query`, or reverse-geocode coordinates).
+   - For a place name, the default (`auto`) uses **Google Places**, the same provider the official app uses, when the
+     server has your own Places API key (`GOOGLE_PLACES_API_KEY`; see `deploy/setup-places.sh`). This gives the
+     place's real name (e.g. a hotel) and a full address, including Japanese block addresses. Without a key, or if
+     Places fails, it falls back to OpenStreetMap Nominatim.
    - For coordinates, the default (`auto`) prefers the external geocoder (Nominatim) and only falls back to the Porsche charging-POI
      database on failure (the municipality is right, but the street number is the nearest charger's).
    - **The final destination must have complete address tokens.** A bare pin with only coordinates and a name makes
@@ -183,8 +187,9 @@ This repository is public. The following are in `.gitignore` and must **never be
 - `porsche.session` (OAuth tokens)
 - dumps containing real VINs, real GPS coordinates or real POI names (`.guidance*.json`, `.routecalc*.json`, etc.)
 
-Tool output masks all but the last four characters of the VIN. Requests to the geocoder (Nominatim) carry no personal
-information (the User-Agent is a generic name).
+Tool output masks all but the last four characters of the VIN. Requests to the geocoders (Google Places with your own
+key, or Nominatim) carry only the destination text (no VIN, no account data; Nominatim gets a generic User-Agent).
+Never commit the Places API key: it lives in Secret Manager (Cloud Run) or an environment variable.
 
 ## Layout
 
@@ -195,7 +200,8 @@ porsche_connect_mcp/
   client.py      thin wrappers for /commands POST and POI search (structured errors)
   route.py       ROUTE_CALCULATE payload building and response parsing
   guidance.py    GUIDANCE_START payload building (charging POI / final destination entries)
-  geocode.py     external geocoder adapter (OSM Nominatim by default)
+  places.py      Google Places (New) text search adapter (optional, your own key)
+  geocode.py     OpenStreetMap Nominatim adapter (fallback / reverse geocoding)
   selftest.py    offline self-check (run by make test)
 Dockerfile       image definition (starts the MCP server on stdio)
 compose.yaml     dev container (source mounted)
