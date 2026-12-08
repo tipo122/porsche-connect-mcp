@@ -27,6 +27,15 @@ async def _check_tools() -> list[str]:
     missing = EXPECTED_TOOLS - names
     if missing:
         raise AssertionError(f"missing tools: {sorted(missing)}")
+    # Every tool carries a title and annotations; only the car-writing tool is
+    # destructive, everything else is read-only.
+    for t in tools:
+        a = t.annotations
+        assert t.title and a is not None and a.title, f"{t.name}: missing title/annotations"
+        if t.name == "send_route_to_car":
+            assert a.read_only_hint is False and a.destructive_hint is True, t.name
+        else:
+            assert a.read_only_hint is True and a.destructive_hint is False, t.name
     return sorted(names)
 
 

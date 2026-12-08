@@ -1,7 +1,22 @@
 # porsche-connect-mcp
 
-Porsche Connect（新 API `api.ppa.porsche.com/app`）の **MCP サーバ**（作者専用ツール）。
-Claude などの MCP クライアントから、Taycan 相手に
+> **⚠️ 免責事項（Disclaimer）**
+>
+> - **非公式ツール**です。Porsche AG およびその関連会社とは**無関係で、提携も承認も受けていません**。
+>   「Porsche」「Porsche Connect」「Taycan」などの名称は各権利者の商標で、ここでは対象サービスを
+>   説明するためだけに使っています（ロゴ・ブランド表記は使いません）。
+> - **無保証**です（[LICENSE](LICENSE) 参照）。利用は**各自の責任**で、**自分の Porsche アカウント**と
+>   **自分でデプロイした環境**だけで使ってください。
+> - このツールは**実車のナビに書き込む操作**（`send_route_to_car`）を含みます。誤送信・走行中の操作・
+>   API 仕様変更による誤動作などのリスクを理解したうえで使ってください。
+> - 非公開 API の解析に基づくため、予告なく動かなくなる可能性があります。利用規約への適合は各自で判断してください。
+>
+> *English summary: Unofficial project. Not affiliated with, endorsed by, or connected to Porsche AG.
+> Provided "as is" without warranty. Use at your own risk, only with your own Porsche account and
+> your own self-hosted deployment. It can write navigation destinations to a real vehicle.*
+
+Porsche Connect（新 API `api.ppa.porsche.com/app`）の **MCP サーバ**（非公式・個人利用向け）。
+Claude などの MCP クライアントから、自分の車（作者は Taycan で検証）相手に
 
 - 車両の状態確認（バッテリー・位置・レンジ）
 - EV 充電プラン込みのルート計算（`ROUTE_CALCULATE`）
@@ -13,8 +28,10 @@ Claude などの MCP クライアントから、Taycan 相手に
 [`../porsche-connect-api-probe/docs/FINDINGS.md`](../porsche-connect-api-probe/docs/FINDINGS.md)
 で実車相手に解明・検証済み（ROUTE_CALCULATE / GUIDANCE_START / POI 検索 / 住所解決要件 §13.6）。
 
-> ⚠️ 非公式。Porsche の API をリバースエンジニアリングした解析に基づく個人利用ツール。
-> 実車のナビに書き込む操作を含むので、送信系は既定 dry-run・明示確認必須にしてある。
+実車のナビに書き込む操作を含むので、送信系は既定 dry-run・明示確認必須にしてある。
+
+作者の環境では、iPhone / CarPlay の Claude 音声モードから、車両状態の読み取り・目的地の送信・
+送った目的地への実際のナビゲーションまで実車で動作を確認済み。
 
 ## セットアップ（Docker）
 
@@ -98,6 +115,22 @@ claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モー�
 各ツールの結果には読み上げ用の短い `speech` が付き、実車への送信は dry-run →
 口頭の了承 → `confirm=true`＋`plan_token` の順でしか行えない。
 
+## 自分でホストする（self-host が前提）
+
+このリポジトリは**コードだけ**を公開している。共有のサーバやインスタンスは提供していない。
+使う人はそれぞれ、次をすべて**自分のもの**で用意してデプロイする:
+
+- **自分の GCP プロジェクト**（Cloud Run・Secret Manager の費用も自分持ち）
+- **自分の Porsche アカウント**（`porschecli` で自分でログインして得たトークン）
+- **自分の `OWNER_PASSPHRASE`**（`MODE=connector` の所有者パスフレーズ。長くランダムなものを）
+
+> **🚫 自分の Cloud Run の URL やパスフレーズを他人に共有しないこと。**
+> URL＋パスフレーズを渡すのは、**自分の車のナビ操作と位置情報を他人に渡すのと同じ**。
+> 作者が動かしているインスタンスの URL・パスフレーズも公開しないし、共有もしない。
+> issue・スクリーンショット・ログに貼るときも、URL・プロジェクト ID・VIN・位置情報は伏せること。
+
+手順は [`deploy/README.md`](deploy/README.md) を参照。
+
 ## ツール一覧
 
 | ツール | 種別 | 説明 |
@@ -108,6 +141,10 @@ claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モー�
 | `search_charging` | 読取 | 充電 POI 検索（`perimeter`＝地点周辺 / `path`＝ルート沿い） |
 | `resolve_destination` | 読取 | 地名/住所↔座標を外部ジオコーダで解決し GUIDANCE 用トークンを生成 |
 | `send_route_to_car` | **書込** | `ROUTE_CALCULATE`→`GUIDANCE_START`。**既定 dry-run**、`confirm=true` で実送信 |
+
+各ツールには MCP のツール注釈（`title` / `annotations`）を付けてある。読取系 5 つは
+`readOnlyHint: true`・`destructiveHint: false`、`send_route_to_car` は実車のナビへ書き込むため
+`readOnlyHint: false`・`destructiveHint: true`。クライアントはこれを見て、送信前に確認を挟める。
 
 ### 使い方の例（Claude への指示イメージ）
 
@@ -167,4 +204,5 @@ certs/           社内プロキシ / クラウドの CA 置き場（実体は�
 
 ## ライセンス
 
-MIT
+MIT（[LICENSE](LICENSE)）。Copyright (c) 2026 Akihiro Nishiyama。
+ライセンスは作者の判断で今後変更することがある（変更前に配布されたコピーには、そのときのライセンスが適用される）。

@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from . import client, geocode, guidance, oauth, route, voice
 from .session import acquire, mask_vin, release
@@ -218,7 +219,10 @@ async def _resolve(
 # --------------------------------------------------------------------------- #
 # Read-only tools
 # --------------------------------------------------------------------------- #
-@app.tool()
+@app.tool(
+    title="List vehicles",
+    annotations=ToolAnnotations(title="List vehicles", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+)
 async def list_vehicles() -> list[dict[str, Any]]:
     """List the vehicles on the logged-in Porsche account (read-only).
 
@@ -246,7 +250,10 @@ async def list_vehicles() -> list[dict[str, Any]]:
         await release()
 
 
-@app.tool()
+@app.tool(
+    title="Vehicle status",
+    annotations=ToolAnnotations(title="Vehicle status", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+)
 async def vehicle_status(vin: str) -> dict[str, Any]:
     """Read battery, location, range and key capabilities for one vehicle (read-only).
 
@@ -281,7 +288,10 @@ async def vehicle_status(vin: str) -> dict[str, Any]:
         await release()
 
 
-@app.tool()
+@app.tool(
+    title="Calculate EV route",
+    annotations=ToolAnnotations(title="Calculate EV route", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+)
 async def calculate_route(
     vin: str,
     destination_latitude: float,
@@ -359,7 +369,10 @@ def _brief_stop(s: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@app.tool()
+@app.tool(
+    title="Search charging stations",
+    annotations=ToolAnnotations(title="Search charging stations", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+)
 async def search_charging(
     latitude: float | None = None,
     longitude: float | None = None,
@@ -421,7 +434,10 @@ async def search_charging(
         await release()
 
 
-@app.tool()
+@app.tool(
+    title="Resolve destination address",
+    annotations=ToolAnnotations(title="Resolve destination address", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+)
 async def resolve_destination(
     query: str | None = None,
     latitude: float | None = None,
@@ -507,7 +523,10 @@ def _destination_line(dest: dict[str, Any]) -> str:
     return name or city or "the destination"
 
 
-@app.tool()
+@app.tool(
+    title="Send route to car navigation",
+    annotations=ToolAnnotations(title="Send route to car navigation", read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True),
+)
 async def send_route_to_car(
     vin: str,
     destination_query: str | None = None,
