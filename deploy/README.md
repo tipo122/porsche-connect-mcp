@@ -121,7 +121,19 @@ PROJECT=your-gcp-project ./deploy/setup-oauth.sh                             # �
 PROJECT=your-gcp-project MODE=connector ./deploy/deploy.sh
 ```
 
-最後に表示される `https://<service>-<project-number>.<region>.run.app/mcp` を控える。
+新しいプロジェクトでは Compute default SA がまだ無く、Secret の権限付与やビルドが失敗する。
+専用の実行 SA を作り、3 つのスクリプトに同じ `RUNTIME_SA` を渡すのが確実（ビルドには Compute API を
+有効にして default SA を作っておく）:
+
+```bash
+gcloud services enable compute.googleapis.com --project your-gcp-project
+gcloud iam service-accounts create porsche-mcp-runner --project your-gcp-project
+export RUNTIME_SA=porsche-mcp-runner@your-gcp-project.iam.gserviceaccount.com
+```
+
+最後に表示される `https://<service>-<project-number>.<region>.run.app/mcp` を控える
+（`status.url` の `...-xx.a.run.app` も同じサービスだが、OAuth のメタデータは `PUBLIC_URL` 側で
+出すので、claude.ai には `PUBLIC_URL` 側を登録する。`/healthz` は Cloud Run が予約しているため外からは 404）。
 `curl -si <URL>/mcp -X POST | head -5` で 401 と `WWW-Authenticate` が返れば OK。
 
 ### claude.ai への登録（Web で 1 回だけ）

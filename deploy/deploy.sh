@@ -23,6 +23,8 @@
 #                  https://<SERVICE>-<PROJECT_NUMBER>.<REGION>.run.app
 #   SPEECH_LANG    (任意) 読み上げ要約の言語 ja | en。既定: ja
 #   MIN_INSTANCES  (任意) 既定 0（スケールゼロ）。1 にするとコールドスタート無し（常時課金）
+#   RUNTIME_SA     (任意) Cloud Run の実行 SA（setup-*.sh と同じものを指定）。
+#                  未指定なら Compute default SA（新しいプロジェクトでは存在しないことがある）
 set -euo pipefail
 
 PROJECT="${PROJECT:?set PROJECT=<gcp-project-id>}"
@@ -78,6 +80,7 @@ gcloud run deploy "$SERVICE" \
   --min-instances "$MIN_INSTANCES" \
   --max-instances 1 \
   --timeout 300 \
+  ${RUNTIME_SA:+--service-account "$RUNTIME_SA"} \
   --set-env-vars "$ENV_VARS" \
   "${SECRET_FLAGS[@]}" \
   $AUTH_FLAG
