@@ -5,7 +5,7 @@
 > **⚠️ Disclaimer**
 >
 > - This is an **unofficial tool**. It is **not affiliated with, endorsed by, or connected to Porsche AG** or its affiliates.
->   "Porsche", "Porsche Connect" and similar names are trademarks of their respective owners and are used here
+>   "Porsche", "Porsche Connect", "Taycan" and similar names are trademarks of their respective owners and are used here
 >   only to describe the service this tool talks to (no logos or brand marks are used).
 > - Provided **"as is", without warranty** (see [LICENSE](LICENSE)). Use it **at your own risk**, only with **your own Porsche account**
 >   and **your own self-hosted deployment**.
@@ -14,7 +14,7 @@
 > - It is based on analysis of a non-public API and may stop working without notice. Whether your use complies with the terms of service is your own call.
 
 An **MCP server** (unofficial, for personal use) for Porsche Connect (the new API at `api.ppa.porsche.com/app`).
-From Claude or any other MCP client, against your own car, you can:
+From Claude or any other MCP client, against your own car (verified with a Taycan 4S Cross Turismo, 2025), you can:
 
 - check the vehicle status (battery, location, range)
 - calculate a route with an EV charging plan (`ROUTE_CALCULATE`)
@@ -25,10 +25,11 @@ From Claude or any other MCP client, against your own car, you can:
 The protocol was worked out and verified against a real car in the companion analysis repo
 [porsche-connect-api-probe (docs/FINDINGS.md)](https://github.com/tipo122/porsche-connect-api-probe/blob/main/docs/FINDINGS.md)
 (ROUTE_CALCULATE, GUIDANCE_START, POI search, and the address requirement in §13.6).
+The analysis targeted the My Porsche Android app (`com.porsche.one`) **v21.26.48**.
 
 Because it writes to a real car's navigation, sending is dry-run by default and needs explicit confirmation.
 
-## Verified in use (2026-12-07)
+## Verified in use (Taycan 4S Cross Turismo, 2026-12-07)
 
 From the Claude app on iPhone / CarPlay (voice mode), **every operation works through conversation alone**, confirmed with the real car:
 

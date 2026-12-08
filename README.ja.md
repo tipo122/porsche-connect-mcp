@@ -5,7 +5,7 @@
 > **⚠️ 免責事項（Disclaimer）**
 >
 > - **非公式ツール**です。Porsche AG およびその関連会社とは**無関係で、提携も承認も受けていません**。
->   「Porsche」「Porsche Connect」などの名称は各権利者の商標で、ここでは対象サービスを
+>   「Porsche」「Porsche Connect」「Taycan」などの名称は各権利者の商標で、ここでは対象サービスを
 >   説明するためだけに使っています（ロゴ・ブランド表記は使いません）。
 > - **無保証**です（[LICENSE](LICENSE) 参照）。利用は**各自の責任**で、**自分の Porsche アカウント**と
 >   **自分でデプロイした環境**だけで使ってください。
@@ -14,7 +14,7 @@
 > - 非公開 API の解析に基づくため、予告なく動かなくなる可能性があります。利用規約への適合は各自で判断してください。
 
 Porsche Connect（新 API `api.ppa.porsche.com/app`）の **MCP サーバ**（非公式・個人利用向け）。
-Claude などの MCP クライアントから、自分の車相手に
+Claude などの MCP クライアントから、自分の車（作者は Taycan 4S Cross Turismo (2025) で検証）相手に
 
 - 車両の状態確認（バッテリー・位置・レンジ）
 - EV 充電プラン込みのルート計算（`ROUTE_CALCULATE`）
@@ -25,10 +25,11 @@ Claude などの MCP クライアントから、自分の車相手に
 を呼べる。プロトコルは隣の解析レポ
 [porsche-connect-api-probe の docs/FINDINGS.ja.md](https://github.com/tipo122/porsche-connect-api-probe/blob/main/docs/FINDINGS.ja.md)
 で実車相手に解明・検証済み（ROUTE_CALCULATE / GUIDANCE_START / POI 検索 / 住所解決要件 §13.6）。
+解析対象は My Porsche の Android アプリ（`com.porsche.one`）**v21.26.48**。
 
 実車のナビに書き込む操作を含むので、送信系は既定 dry-run・明示確認必須にしてある。
 
-## 動作実績（作者の実車での確認, 2026-12-07）
+## 動作実績（作者の実車 Taycan 4S Cross Turismo での確認, 2026-12-07）
 
 iPhone / CarPlay の Claude（音声モード）から、**全操作を会話だけで**実行できることを実車で確認済み:
 
