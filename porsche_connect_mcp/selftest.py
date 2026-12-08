@@ -194,12 +194,53 @@ async def _check_secret_manager_store() -> None:
     assert (await store.load()) == {"refresh_token": "RT4"}
 
 
+async def _check_live_findings() -> None:
+    """Regressions found against the live API (2026-12-07)."""
+    from . import client
+    from .server import _summarize_capabilities
+
+    # pois/search rejects `orderByDistance` with 400 10_00: never send it.
+    sent: list[dict] = []
+
+    class FakeConn:
+        async def post(self, url, json=None):
+            sent.append(json)
+            return {"pois": [
+                {"name": "far", "location": {"position": {"lat": 1.0, "lon": 1.0},
+                                             "address": {"city": "Far"}}},
+                {"name": "near", "location": {"position": {"lat": 0.001, "lon": 0.0},
+                                              "address": {"city": "Near", "street": "S",
+                                                          "zipcode": "1", "country_code": "us"}}},
+            ]}
+
+    r = await client.nearest_poi_address(FakeConn(), 0.0, 0.0)
+    assert "orderByDistance" not in sent[0]["perimeter"], sent[0]
+    assert r["tokens"]["city"] == "Near" and r["tokens"]["countryCode"] == "US", r
+
+    # vehicle_status must not echo the raw capabilities (full VIN, measurements).
+    raw = {
+        "vin": "FULLVIN", "measurements": [{"key": "DEPARTURES", "value": {"x": 1}}],
+        "commands": [
+            {"key": "ROUTE_CALCULATE", "status": {"isEnabled": True},
+             "metadata": {"plugTypes": ["DC"]}},
+            {"key": "POI_SEND_TO_CAR", "status": {"isEnabled": False, "cause": "NOT_SUPPORTED"}},
+            {"key": "LOCK", "status": {"isEnabled": True}},
+        ],
+    }
+    summ = _summarize_capabilities(raw)
+    assert "FULLVIN" not in repr(summ) and "DEPARTURES" not in repr(summ), summ
+    assert summ["route_commands"]["ROUTE_CALCULATE"] == {"enabled": True, "plugTypes": ["DC"]}
+    assert summ["route_commands"]["POI_SEND_TO_CAR"]["cause"] == "NOT_SUPPORTED"
+    assert summ["enabled_commands"] == ["LOCK", "ROUTE_CALCULATE"]
+
+
 def main() -> None:
     try:
         names = asyncio.run(_check_tools())
         _check_builders()
         asyncio.run(_check_token_writeback())
         asyncio.run(_check_secret_manager_store())
+        asyncio.run(_check_live_findings())
     except Exception as exc:  # noqa: BLE001
         import traceback
 

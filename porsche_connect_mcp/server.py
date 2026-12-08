@@ -64,6 +64,37 @@ def _current_location(vehicle) -> dict[str, float] | None:
     return None
 
 
+_ROUTE_COMMANDS = ("ROUTE_CALCULATE", "DESTINATIONS_EDIT", "CS_DESTINATION_SYNC", "POI_SEND_TO_CAR")
+
+
+def _summarize_capabilities(caps: dict[str, Any]) -> dict[str, Any]:
+    """Reduce the raw capabilities document to what the route tools care about.
+
+    The raw document repeats the full VIN and embeds every measurement (including
+    other stored locations such as departure-timer geofences), so it is never
+    returned as-is.
+    """
+    commands = [c for c in caps.get("commands", []) if isinstance(c, dict)]
+    route: dict[str, Any] = {}
+    for c in commands:
+        if c.get("key") not in _ROUTE_COMMANDS:
+            continue
+        status = c.get("status") or {}
+        entry: dict[str, Any] = {"enabled": bool(status.get("isEnabled"))}
+        if status.get("cause"):
+            entry["cause"] = status["cause"]
+        plug_types = (c.get("metadata") or {}).get("plugTypes")
+        if plug_types:
+            entry["plugTypes"] = plug_types
+        route[c["key"]] = entry
+    return {
+        "route_commands": route,
+        "enabled_commands": sorted(
+            c["key"] for c in commands if (c.get("status") or {}).get("isEnabled") and c.get("key")
+        ),
+    }
+
+
 def _current_soc(vehicle) -> int | None:
     soc = vehicle.data.get("BATTERY_LEVEL", {})
     if isinstance(soc, dict) and soc.get("percent") is not None:
@@ -107,17 +138,19 @@ async def _resolve(
 
     # Coordinate -> address.
     porsche_result: dict[str, Any] | None = None
+    porsche_error: str | None = None
     if method in ("auto", "porsche"):
         try:
             porsche_result = await client.nearest_poi_address(conn, latitude, longitude)
-        except client.ApiError:
+        except client.ApiError as exc:
             porsche_result = None
+            porsche_error = f"Porsche POI search failed: HTTP {exc.status}: {exc.body}"
         if porsche_result and name:
             porsche_result["tokens"]["name"] = name
         if porsche_result and guidance.is_address_resolved(porsche_result):
             return porsche_result
         if method == "porsche":
-            return porsche_result or {"error": "no Porsche POI near those coordinates"}
+            return porsche_result or {"error": porsche_error or "no Porsche POI near those coordinates"}
 
     # auto fallback, or method == "nominatim".
     try:
@@ -174,7 +207,7 @@ async def vehicle_status(vin: str) -> dict[str, Any]:
         await vehicle.get_stored_overview()
         try:
             await vehicle.get_capabilities()
-            caps = vehicle.capabilities or {}
+            caps = _summarize_capabilities(vehicle.capabilities or {})
         except Exception as exc:  # noqa: BLE001 - capabilities are best-effort
             caps = {"error": repr(exc)}
         loc = _current_location(vehicle)
@@ -449,6 +482,11 @@ async def send_route_to_car(
                 "latitude": dest["latitude"],
                 "longitude": dest["longitude"],
                 "address": dest.get("display_name"),
+                # What GUIDANCE_START will actually carry, so the dry run can be
+                # reviewed (porsche_poi tokens are the nearest charger's street).
+                "source": dest.get("source"),
+                "tokens": dest.get("tokens"),
+                **({"nearest_poi": dest["nearest_poi"]} if dest.get("nearest_poi") else {}),
             },
             "route_summary": summary,
             "charging_stops": [

@@ -99,13 +99,9 @@ async def nearest_poi_address(
     coordinate but not the exact building street number — use the external
     geocoder when house-number precision matters.
     """
-    body = {
-        "perimeter": {
-            "center": {"lat": lat, "lon": lon},
-            "radius": radius_m,
-            "orderByDistance": True,
-        }
-    }
+    # No `orderByDistance`: the live API rejects it with HTTP 400 errorCode 10_00
+    # (verified 2026-12-07) despite the schema listing it. We sort locally below.
+    body = {"perimeter": {"center": {"lat": lat, "lon": lon}, "radius": radius_m}}
     data = await poi_search(conn, body)
     pois = data.get("pois", []) if isinstance(data, dict) else []
     if not pois:
