@@ -1,7 +1,7 @@
 [project]
 name = "porsche-connect-mcp"
 version = "0.1.0"
-description = "MCP server for Porsche Connect: plan EV routes with charging stops and send them to a Taycan's navigation."
+description = "MCP server for Porsche Connect: plan EV routes with charging stops and send them to the car's navigation."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
