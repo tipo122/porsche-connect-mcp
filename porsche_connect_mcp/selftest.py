@@ -91,6 +91,31 @@ def _check_builders() -> None:
     assert final["isUserCreated"] is True
     assert guidance.is_address_resolved(dest) is True
 
+    # Stopovers: ROUTE_CALCULATE carries them like the app's "Add stopover", and
+    # GUIDANCE_START interleaves them with chargers in the order of the legs.
+    rc = route.build_payload(
+        "VIN", {"latitude": 0, "longitude": 0}, {"latitude": 1, "longitude": 1}, current_soc=55,
+        stopovers=[{"latitude": 0.5, "longitude": 0.5}],
+    )
+    wp = rc["additionalWaypoints"]
+    assert len(wp) == 1 and wp[0]["waypointType"] == "stopover" and wp[0]["waypoint"]["latitude"] == 0.5
+    assert "additionalWaypoints" not in route.build_payload(
+        "VIN", {"latitude": 0, "longitude": 0}, {"latitude": 1, "longitude": 1}, current_soc=55)
+    resp = {"data": {"routes": [{"legs": [
+        {"summary": {}}, {"summary": {"chargingInformationAtEndOfLeg": {"x": 1}}}, {"summary": {}},
+    ]}]}}
+    assert route.leg_sequence(resp) == ["stopover", "charging"]
+    via = dict(dest, tokens=dict(dest["tokens"], name="Via"))
+    gs = guidance.build_payload(stops, dest, stopovers=[via], sequence=route.leg_sequence(resp))
+    kinds = [g["destination"]["entryType"] for g in gs["guidanceDestinations"]]
+    assert kinds == ["OFFROAD_LOCATION", "POI", "OFFROAD_LOCATION"], kinds
+    assert gs["guidanceDestinations"][0]["destination"]["tokens"]["name"] == ["Via"]
+    try:
+        guidance.build_payload(stops, dest, stopovers=[via], sequence=["charging"])
+        raise AssertionError("mismatched legs must be refused")
+    except ValueError:
+        pass
+
     # client helpers
     assert 1100 < _haversine_m(48.10, 11.50, 48.11, 11.50) < 1125
     t = _poi_address_tokens({"country_code": "de", "city": "München", "country": "Germany"})
@@ -565,8 +590,11 @@ def _check_voice_and_plan_token() -> None:
     ja = voice.route_speech(summary, stops, destination="City Hall")
     assert "312 km" in ja and "3時間25分" in ja and "14:05" in ja and "18分" in ja and "70%" in ja, ja
     assert "u-123" not in ja and "1.5" not in ja
+    assert "Hakoneを経由してCity Hallまで" in voice.route_speech(summary, stops, destination="City Hall",
+                                                             via=["Hakone"])
     os.environ["SPEECH_LANG"] = "en"
     en = voice.route_speech(summary, [], destination="City Hall")
+    assert "To City Hall via A, B:" in voice.route_speech(summary, [], destination="City Hall", via=["A", "B"])
     assert "No charging stop" in en and "arriving around 14:05" in en, en
     os.environ.pop("SPEECH_LANG")
     assert "55%" in voice.status_speech({"model": "M", "battery_percent": 55, "electric_range_km": 210,
@@ -579,6 +607,11 @@ def _check_voice_and_plan_token() -> None:
     assert _check_plan_token(tok, "VIN2", dest)
     assert _check_plan_token(tok, "VIN1", {"latitude": 10.01, "longitude": 20.0})
     assert _check_plan_token(tok[:-3] + "xyz", "VIN1", dest)
+    via = [{"latitude": 11.0, "longitude": 21.0}]
+    tok = _make_plan_token("VIN1", dest, via)
+    assert _check_plan_token(tok, "VIN1", dest, via) is None
+    assert _check_plan_token(tok, "VIN1", dest)  # stopover dropped
+    assert _check_plan_token(tok, "VIN1", dest, [{"latitude": 11.5, "longitude": 21.0}])
 
 
 def main() -> None:

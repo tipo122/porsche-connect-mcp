@@ -53,15 +53,20 @@ def route_speech(
     stops: list[dict[str, Any]],
     *,
     destination: str | None = None,
+    via: list[str] | None = None,
 ) -> str:
     lang = _lang()
+    via = [v for v in (via or []) if v]
     dist = _km(summary.get("length_m"))
     total = _duration(summary.get("travel_time_s"), lang)
     arrive = _clock(summary.get("arrival_time"))
     arr_soc = summary.get("arrival_soc")
     parts: list[str] = []
     if lang == "en":
-        head = f"To {destination}: " if destination else ""
+        head = f"To {destination}" if destination else ""
+        if via:
+            head += (" via " if head else "Via ") + ", ".join(via)
+        head += ": " if head else ""
         head += ", ".join(x for x in (dist, f"about {total} including charging" if total else None,
                                       f"arriving around {arrive}" if arrive else None) if x)
         parts.append(head + ".")
@@ -77,7 +82,8 @@ def route_speech(
             parts.append(f"Battery at arrival {arr_soc}%.")
         return " ".join(parts)
 
-    head = f"{destination}まで" if destination else ""
+    head = f"{'、'.join(via)}を経由して" if via else ""
+    head += f"{destination}まで" if destination else ""
     head += "、".join(x for x in (dist, f"充電込みで約{total}" if total else None,
                                  f"到着は{arrive}ごろ" if arrive else None) if x)
     parts.append(head + "。")

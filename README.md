@@ -159,6 +159,7 @@ valid for the same car and the same arguments (5 minutes for car controls, 15 fo
 - "How much charge do I have and where is the car?" → `vehicle_status`
 - "Plan a route with charging from home to central Munich" → `calculate_route`
 - "Send that route to the car" → `send_route_to_car` (dry-run first → review → `confirm=true`)
+- "Go to Nagoya Station, stopping at Hakone-Yumoto on the way" → `send_route_to_car` with `stopover_queries`
 
 ### How `send_route_to_car` works (safety design)
 
@@ -171,12 +172,15 @@ valid for the same car and the same arguments (5 minutes for car controls, 15 fo
      database on failure (the municipality is right, but the street number is the nearest charger's).
    - **The final destination must have complete address tokens.** A bare pin with only coordinates and a name makes
      `GUIDANCE_START` return **424 Failed Dependency** (FINDINGS §13.6). If address resolution fails, it stops before sending.
+   - Stopovers (`stopover_queries`, up to 5, in driving order) are resolved the same way. This is the official app's
+     "Add stopover": they go into `ROUTE_CALCULATE` as `additionalWaypoints` with `waypointType: "stopover"`.
 2. Run `ROUTE_CALCULATE` (calculation only; it returns the charging stops' coordinates, operators, power and UUIDs).
+   With stopovers, each route leg ends at either a charger or the next stopover, and the car gets every stop in that order.
    - The charging planner's required parameters (`currentChargeInSoC` / `minChargeAt*`) are added automatically.
      Without them you get **400 `45F01`** (FINDINGS §13.5). The car's live SoC is used by default.
 3. Build the `GUIDANCE_START` payload. **With `confirm=false` (the default) it only returns a summary (`speech`) and a
    `plan_token`, and sends nothing.**
-4. After reviewing, call again with `confirm=true` and the `plan_token` (valid 15 minutes, same car and destination only).
+4. After reviewing, call again with `confirm=true` and the `plan_token` (valid 15 minutes, same car, destination and stopovers only).
    It then sends to the car in the same order as the official app (`ROUTE_CALCULATE` → `GUIDANCE_START`).
    A successful response is `result: "PERFORMED"`.
 

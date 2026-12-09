@@ -50,6 +50,8 @@ INSTRUCTIONS = (
     "when the destination was ambiguous. Pass the dry run's plan_token and the "
     "same destination arguments as the dry run. If the user changes anything, "
     "run a new dry run first. "
+    "For via points ('stop at X on the way'), pass stopover_queries in driving "
+    "order; read back every resolved stopover in the dry run. "
     "Write destination_query the way a map of that country would (local language "
     "or English, plus the city), e.g. 'München Hauptbahnhof' rather than a "
     "Japanese rendering of it. If the place resolved to something unexpected, "
@@ -335,8 +337,12 @@ async def calculate_route(
     current_soc: int | None = None,
     min_charge_at_destination: int = 10,
     min_charge_at_charging_stops: int = 10,
+    stopovers: list[dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Plan a route with EV charging stops (ROUTE_CALCULATE, read-only; nothing sent to the car).
+
+    `stopovers`: optional via points in driving order, each {"latitude", "longitude"}
+    (at most MAX_STOPOVERS), like "Add stopover" in the official app.
 
     If start coordinates are omitted, the car's current location is used. If
     current_soc is omitted, the car's live battery level is used (required by the
@@ -357,6 +363,12 @@ async def calculate_route(
         if start is None:
             return {"error": "no start location: pass start_latitude/longitude or ensure the car reports GPS"}
         soc = current_soc if current_soc is not None else _current_soc(vehicle)
+        if stopovers and len(stopovers) > MAX_STOPOVERS:
+            return {"error": f"at most {MAX_STOPOVERS} stopovers"}
+        try:
+            vias = [{"latitude": float(p["latitude"]), "longitude": float(p["longitude"])} for p in stopovers or []]
+        except (KeyError, TypeError, ValueError):
+            return {"error": "each stopover needs latitude and longitude"}
         payload = route.build_payload(
             vin,
             start,
@@ -364,6 +376,7 @@ async def calculate_route(
             current_soc=soc,
             min_charge_at_destination=min_charge_at_destination,
             min_charge_at_charging_stops=min_charge_at_charging_stops,
+            stopovers=vias,
         )
         try:
             resp = await client.send_command(conn, vin, "ROUTE_CALCULATE", payload)
@@ -376,6 +389,7 @@ async def calculate_route(
             "vin_masked": mask_vin(vin),
             "start": "given" if given else "car location",
             "current_soc": soc,
+            "stopovers": len(vias),
             "result": (resp.get("status") or {}).get("result"),
             "summary": _brief_summary(summary),
             "charging_stops": [_brief_stop(s) for s in stops],
@@ -533,16 +547,26 @@ def _vin_tag(vin: str) -> str:
     return hashlib.sha256(vin.encode()).hexdigest()[:16]
 
 
-def _make_plan_token(vin: str, dest: dict[str, Any]) -> str:
+MAX_STOPOVERS = 5
+
+
+def _via_key(stopovers: list[dict[str, Any]] | None) -> list[list[float]]:
+    return [[round(p["latitude"], 4), round(p["longitude"], 4)] for p in stopovers or []]
+
+
+def _make_plan_token(vin: str, dest: dict[str, Any], stopovers: list[dict[str, Any]] | None = None) -> str:
     return _plan_signer.dumps("plan", {
         "v": _vin_tag(vin),
         "lat": round(dest["latitude"], 5),
         "lon": round(dest["longitude"], 5),
+        "via": _via_key(stopovers),
         "exp": int(time.time()) + PLAN_TTL,
     })
 
 
-def _check_plan_token(token: str | None, vin: str, dest: dict[str, Any]) -> str | None:
+def _check_plan_token(
+    token: str | None, vin: str, dest: dict[str, Any], stopovers: list[dict[str, Any]] | None = None,
+) -> str | None:
     """None if OK, else the reason it is not."""
     if not token:
         return "confirm=true needs the plan_token from a dry run (confirm=false) of this same trip"
@@ -553,6 +577,8 @@ def _check_plan_token(token: str | None, vin: str, dest: dict[str, Any]) -> str 
         return "plan_token was issued for a different vehicle"
     if abs(data["lat"] - dest["latitude"]) > 1e-4 or abs(data["lon"] - dest["longitude"]) > 1e-4:
         return "destination differs from the dry run; run the dry run again and re-confirm with the user"
+    if data.get("via", []) != _via_key(stopovers):
+        return "stopovers differ from the dry run; run the dry run again and re-confirm with the user"
     return None
 
 
@@ -573,6 +599,7 @@ async def send_route_to_car(
     destination_query: str | None = None,
     destination_latitude: float | None = None,
     destination_longitude: float | None = None,
+    stopover_queries: list[str] | None = None,
     start_latitude: float | None = None,
     start_longitude: float | None = None,
     current_soc: int | None = None,
@@ -604,9 +631,18 @@ async def send_route_to_car(
     The final destination must be address-resolved or
     GUIDANCE_START fails with 424. `destination_resolver`
     (auto/google/nominatim/porsche) picks the backend (see resolve_destination).
+
+    Stopovers ("Add stopover" in the official app): `stopover_queries` lists via
+    places in driving order, written like destination_query (at most
+    MAX_STOPOVERS). The planner adds charging stops around them, and the car
+    gets every stop in order. Read back the resolved stopovers in the dry run;
+    confirm=true must repeat the same stopover_queries.
     """
     if not destination_query and (destination_latitude is None or destination_longitude is None):
         return {"error": "pass destination_query, or destination_latitude+destination_longitude"}
+    stopover_queries = [q.strip() for q in stopover_queries or [] if q and q.strip()]
+    if len(stopover_queries) > MAX_STOPOVERS:
+        return {"error": f"at most {MAX_STOPOVERS} stopovers"}
 
     conn, account = await acquire()
     try:
@@ -632,8 +668,19 @@ async def send_route_to_car(
                 "or destination_resolver='nominatim'.",
                 "resolved": dest,
             }
+        bias = (start_latitude, start_longitude) if start_latitude is not None and start_longitude is not None else None
+        vias: list[dict[str, Any]] = []
+        for q in stopover_queries:
+            via = await _resolve(conn, query=q, latitude=None, longitude=None, name=None,
+                                 method=destination_resolver, bias=bias)
+            if "error" in via:
+                return {"error": f"stopover not found: {q}", "detail": via.get("error"),
+                        "hint": "try the place name with its city"}
+            if not guidance.is_address_resolved(via):
+                return {"error": f"stopover address could not be resolved well enough: {q}", "resolved": via}
+            vias.append(via)
         if confirm:
-            problem = _check_plan_token(plan_token, vin, dest)
+            problem = _check_plan_token(plan_token, vin, dest, vias)
             if problem:
                 return {"error": problem, "sent": False}
 
@@ -653,6 +700,7 @@ async def send_route_to_car(
             current_soc=soc,
             min_charge_at_destination=min_charge_at_destination,
             min_charge_at_charging_stops=min_charge_at_charging_stops,
+            stopovers=[{"latitude": v["latitude"], "longitude": v["longitude"]} for v in vias],
         )
         try:
             rc_resp = await client.send_command(conn, vin, "ROUTE_CALCULATE", rc_payload)
@@ -662,16 +710,22 @@ async def send_route_to_car(
         stops = route.parse_charging_stops(rc_resp)
         summary = route.route_summary(rc_resp)
 
-        # 3) Build the GUIDANCE_START payload (charging POIs + final destination).
-        gs_payload = guidance.build_payload(
-            stops,
-            dest,
-            min_charge_at_destination=min_charge_at_destination,
-            min_charge_at_charging_stops=min_charge_at_charging_stops,
-        )
+        # 3) Build the GUIDANCE_START payload (stops in driving order + final destination).
+        try:
+            gs_payload = guidance.build_payload(
+                stops,
+                dest,
+                min_charge_at_destination=min_charge_at_destination,
+                min_charge_at_charging_stops=min_charge_at_charging_stops,
+                stopovers=vias,
+                sequence=route.leg_sequence(rc_resp),
+            )
+        except ValueError as exc:
+            return {"error": str(exc), "sent": False}
 
         dest_line = _destination_line(dest)
-        route_text = voice.route_speech(summary, stops, destination=dest_line)
+        via_lines = [_destination_line(v) for v in vias]
+        route_text = voice.route_speech(summary, stops, destination=dest_line, via=via_lines)
         plan = {
             "speech": "",
             "vin_masked": mask_vin(vin),
@@ -688,6 +742,11 @@ async def send_route_to_car(
                 "tokens": dest.get("tokens"),
                 **({"warning": dest["warning"]} if dest.get("warning") else {}),
             },
+            "stopovers": [
+                {"name": v["tokens"].get("name"), "address": v.get("display_name"),
+                 "latitude": v["latitude"], "longitude": v["longitude"]}
+                for v in vias
+            ],
             "route_summary": _brief_summary(summary),
             "charging_stops": [_brief_stop(s) for s in stops],
             "guidance_destination_count": len(gs_payload["guidanceDestinations"]),
@@ -696,10 +755,10 @@ async def send_route_to_car(
         if not confirm:
             plan["speech"] = voice.dry_run_speech(route_text, dest_line)
             plan["dry_run"] = True
-            plan["plan_token"] = _make_plan_token(vin, dest)
+            plan["plan_token"] = _make_plan_token(vin, dest, vias)
             plan["note"] = (
                 "Dry run: nothing was sent to the car. Read `speech` to the user. Only if "
-                "they explicitly say yes, call again with the same destination arguments, "
+                "they explicitly say yes, call again with the same destination and stopover arguments, "
                 "confirm=true and this plan_token."
             )
             return plan

@@ -31,8 +31,13 @@ def build_payload(
     min_charge_at_destination: int = 10,
     min_charge_at_charging_stops: int = 10,
     traffic: bool = True,
+    stopovers: list[dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Build the ROUTE_CALCULATE payload.
+
+    `stopovers` are user via points, in driving order. They go into
+    additionalWaypoints with waypointType "stopover", as the official app does
+    for "Add stopover"; it uses "chargingWaypoint" for a charger the user picked.
 
     start/destination are {"latitude": .., "longitude": ..}. The SoC fields are
     required by the backend (otherwise 400 45F01); current_soc may be None only
@@ -48,7 +53,35 @@ def build_payload(
     }
     if current_soc is not None:
         payload["currentChargeInSoC"] = int(current_soc)
+    if stopovers:
+        payload["additionalWaypoints"] = [
+            {
+                "waypoint": {"latitude": p["latitude"], "longitude": p["longitude"]},
+                "chargingParkID": None,
+                "waypointType": "stopover",
+                "pauseTimeInSeconds": None,
+            }
+            for p in stopovers
+        ]
     return payload
+
+
+def leg_sequence(route_response: dict[str, Any]) -> list[str]:
+    """What each intermediate leg ends at, in order: "charging" or "stopover".
+
+    With stopovers, the route's legs end at a charger (the leg summary carries
+    chargingInformationAtEndOfLeg) or at the next stopover (no charging info).
+    The final leg ends at the destination and is not included.
+    """
+    data = route_response.get("data", route_response)
+    routes = data.get("routes") or []
+    if not routes:
+        return []
+    legs = routes[0].get("legs") or []
+    return [
+        "charging" if (leg.get("summary") or {}).get("chargingInformationAtEndOfLeg") else "stopover"
+        for leg in legs[:-1]
+    ]
 
 
 def parse_charging_stops(route_response: dict[str, Any]) -> list[dict[str, Any]]:

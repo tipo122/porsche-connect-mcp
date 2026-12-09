@@ -165,6 +165,7 @@ claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モー�
 - 「今の充電残量とどこにいるか教えて」→ `vehicle_status`
 - 「自宅からミュンヘン中心部までのルートと充電計画を出して」→ `calculate_route`
 - 「そのルートを車に送って」→ `send_route_to_car`（まず dry-run → 内容確認 → `confirm=true`）
+- 「箱根湯本に寄ってから名古屋駅まで」→ `send_route_to_car` に `stopover_queries` を付ける
 
 ### `send_route_to_car` の流れ（安全設計）
 
@@ -177,12 +178,15 @@ claude.ai のカスタムコネクタ（Web / iPhone / CarPlay の音声モー�
      （市区町村は正しいが番地は最寄り充電器のもの）。
    - **最終目的地は住所トークン完備が必須**。座標＋名前だけの生ピンは `GUIDANCE_START` が
      **424 Failed Dependency** を返す（FINDINGS §13.6）。住所解決に失敗したら送信前に止まる。
+   - 経由地（`stopover_queries`、走る順に最大 5 件）も同じ方法で解決する。公式アプリの「Add stopover」と同じく、
+     `ROUTE_CALCULATE` の `additionalWaypoints` に `waypointType: "stopover"` として渡す。
 2. `ROUTE_CALCULATE` を実行（計算のみ。充電ストップの座標・運用者・出力・UUID を取得）。
+   経由地があると、ルートの各区間は充電スポットか次の経由地で終わる。車にはその順で全地点を送る。
    - 充電プランナーの必須パラメータ（`currentChargeInSoC` / `minChargeAt*`）を自動付与。
      無いと **400 `45F01`**（FINDINGS §13.5）。SoC は車両のライブ値を既定で使用。
 3. `GUIDANCE_START` ペイロードを組み立て、**`confirm=false`（既定）なら要約（`speech`）と
    `plan_token` を返すだけで送信しない**。
-4. 内容を確認のうえ `confirm=true`＋`plan_token`（15 分有効、同じ車・同じ目的地のみ）で呼ぶと、純正アプリと同順（`ROUTE_CALCULATE`→`GUIDANCE_START`）で
+4. 内容を確認のうえ `confirm=true`＋`plan_token`（15 分有効、同じ車・同じ目的地・同じ経由地のみ）で呼ぶと、純正アプリと同順（`ROUTE_CALCULATE`→`GUIDANCE_START`）で
    実車のナビへ送信。成功応答は `result: "PERFORMED"`。
 
 ## 実車書き込みに関する注意

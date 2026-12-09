@@ -183,12 +183,30 @@ def build_payload(
     *,
     min_charge_at_destination: int = 10,
     min_charge_at_charging_stops: int = 10,
+    stopovers: list[dict[str, Any]] | None = None,
+    sequence: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Assemble the GUIDANCE_START payload: charging POIs in order, then the destination."""
+    """Assemble the GUIDANCE_START payload: the stops in driving order, then the destination.
+
+    Without stopovers this is the charging POIs in order. With stopovers
+    (resolved places, like `destination`), `sequence` is route.leg_sequence():
+    it says, leg by leg, whether the next stop is a charger or the next stopover.
+    """
     ev = dict(EV_ROUTE_OPTIONS)
     ev["minChargeAtDestination"] = min_charge_at_destination
     ev["minChargeAtChargingStops"] = min_charge_at_charging_stops
-    guidance_destinations = [charging_poi_entry(s) for s in charging_stops]
+    stopovers = stopovers or []
+    if not stopovers:
+        guidance_destinations = [charging_poi_entry(s) for s in charging_stops]
+    else:
+        if sequence is None or sequence.count("stopover") != len(stopovers) \
+                or sequence.count("charging") != len(charging_stops):
+            raise ValueError("route legs do not match the stopovers and charging stops")
+        chargers, vias = iter(charging_stops), iter(stopovers)
+        guidance_destinations = [
+            charging_poi_entry(next(chargers)) if kind == "charging" else destination_entry(next(vias))
+            for kind in sequence
+        ]
     guidance_destinations.append(destination_entry(destination))
     return {
         "spin": None,
